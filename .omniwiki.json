@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "wikiDir": "wiki",
+  "preset": "custom",
+  "modules": [
+    "specs",
+    "decisions",
+    "architecture",
+    "knowhow",
+    "timeline",
+    "reports"
+  ],
+  "harnesses": [
+    "claude",
+    "codex",
+    "cursor",
+    "antigravity",
+    "omp"
+  ]
+}

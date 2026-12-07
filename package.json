@@ -1,0 +1,70 @@
+{
+  "name": "omniwiki",
+  "version": "0.1.0",
+  "description": "OmniWiki: Context-Driven Work — scaffolded, zero-token compiled fractal project wiki for humans and AI agents.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js",
+    "./core": "./dist/core/index.js",
+    "./cli": "./dist/cli/index.js",
+    "./omp/extension": "./dist/adapters/omp-extension.js"
+  },
+  "omp": {
+    "extensions": [
+      "./dist/adapters/omp-extension.js"
+    ]
+  },
+  "bin": {
+    "omniwiki": "bin/omniwiki.js"
+  },
+  "files": [
+    "README.md",
+    "LICENSE",
+    "bin",
+    "skills",
+    "dist",
+    "!dist/tests/**"
+  ],
+  "scripts": {
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+    "build": "npm run clean && tsc",
+    "test": "npm run build && node --test dist/tests/*.test.js",
+    "typecheck": "tsc --noEmit",
+    "start": "node bin/omniwiki.js",
+    "prepublishOnly": "npm test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Andyduck-ops/OmniWiki.git"
+  },
+  "homepage": "https://github.com/Andyduck-ops/OmniWiki#readme",
+  "bugs": {
+    "url": "https://github.com/Andyduck-ops/OmniWiki/issues"
+  },
+  "keywords": [
+    "wiki",
+    "context-driven",
+    "ai-agent",
+    "claude-code",
+    "codex",
+    "cursor",
+    "antigravity",
+    "oh-my-pi",
+    "markdown",
+    "knowledge-base"
+  ],
+  "dependencies": {
+    "@clack/prompts": "^0.10.1",
+    "yaml": "^2.7.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "MIT"
+}

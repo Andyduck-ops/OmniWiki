@@ -1,0 +1,11 @@
+{
+  "omniwiki": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node -e \"const fs=require('node:fs'),p=require('node:path'),cp=require('node:child_process'),a=process.argv.slice(2),w=process.platform==='win32';function r(c,x,s){const o=cp.spawnSync(c,x,{stdio:'inherit',shell:Boolean(s)});if(o.error==null)process.exit(o.status===null?1:o.status)}const dirs=[process.cwd()];if(a[2]==='claude'&&process.env.CLAUDE_PROJECT_DIR)dirs.push(process.env.CLAUDE_PROJECT_DIR);for(const s of dirs){let d=p.resolve(s);for(;;){const b=p.join(d,'node_modules','.bin',w?'omniwiki.cmd':'omniwiki'),j=p.join(d,'node_modules','omniwiki','bin','omniwiki.js'),k=p.join(d,'bin','omniwiki.js');if(w===false&&fs.existsSync(b)){const t=fs.realpathSync(b);if(t.endsWith('.js')||t.endsWith('.mjs')||t.endsWith('.cjs'))r(process.execPath,[t,...a]);else r(b,a)}if(fs.existsSync(j))r(process.execPath,[j,...a]);if(w&&fs.existsSync(b))r(b,a,1);if(fs.existsSync(k))r(process.execPath,[k,...a]);const u=p.dirname(d);if(u===d)break;d=u}}r('omniwiki',a,w);console.error('omniwiki: not found');process.exit(1)\" omniwiki context --format antigravity",
+        "timeout": 15
+      }
+    ]
+  }
+}

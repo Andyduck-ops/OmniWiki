@@ -1,0 +1,1723 @@
+import assert from "node:assert/strict";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { access, chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
+import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
+
+import activateOmpPackageExtension from "../adapters/omp-extension.js";
+import {
+  WIKI_BUDGETS,
+  buildAgentsSnippetBody,
+  buildCanonicalSkills,
+  buildHookCommand,
+  buildSessionContext,
+  buildWikiOperatingRules,
+  compileWikiTreeOnDisk,
+  composeWorkingSet,
+  materializeWikiTree,
+  resolveConfinedPath,
+  runCli,
+  runDoctor,
+  syncHarnessAdapters,
+  type DoctorReport,
+  type WikiSourceFile,
+} from "../index.js";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const CLI_BIN = join(REPO_ROOT, "bin/omniwiki.js");
+
+async function withTempDir(fn: (dir: string) => Promise<void>, prefix = "omniwiki-test-"): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  try {
+    await fn(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+function runCliSubprocess(
+  args: string[],
+  options: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
+): SpawnSyncReturns<string> {
+  return spawnSync(process.execPath, [CLI_BIN, ...args], {
+    cwd: options.cwd ?? REPO_ROOT,
+    env: options.env ?? process.env,
+    encoding: "utf8",
+  });
+}
+
+async function createRestrictedNodeBinDir(baseDir: string): Promise<string> {
+  const binDir = join(baseDir, "restricted-bin");
+  await mkdir(binDir, { recursive: true });
+  await symlink(process.execPath, join(binDir, "node"));
+  return binDir;
+}
+
+function buildRestrictedEnv(
+  restrictedBinDir: string,
+  extra: Record<string, string | undefined> = {},
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: `${restrictedBinDir}:/bin:/usr/bin`,
+  };
+  delete env.CLAUDE_PROJECT_DIR;
+  for (const [key, value] of Object.entries(extra)) {
+    if (value === undefined) delete env[key];
+    else env[key] = value;
+  }
+  return env;
+}
+
+function extractMarkdownSection(doc: string, heading: string): string {
+  const start = doc.indexOf(heading);
+  assert.ok(start >= 0, `Expected section heading ${JSON.stringify(heading)} in document`);
+  const rest = doc.slice(start);
+  const nextSection = rest.indexOf("\n\n## ", heading.length);
+  const closeTag = rest.indexOf("\n</wiki-working-set>");
+  const ends = [nextSection, closeTag].filter((idx) => idx >= 0);
+  const end = ends.length > 0 ? Math.min(...ends) : rest.length;
+  return rest.slice(0, end);
+}
+
+interface MockOmpApi {
+  handlers: Map<string, Array<(...args: unknown[]) => unknown>>;
+  on: (event: string, handler: (...args: unknown[]) => unknown) => void;
+  __omniwikiActivated?: boolean;
+}
+
+function createMockOmpApi(): MockOmpApi {
+  const handlers = new Map<string, Array<(...args: unknown[]) => unknown>>();
+  return {
+    handlers,
+    on(event: string, handler: (...args: unknown[]) => unknown) {
+      const list = handlers.get(event) ?? [];
+      list.push(handler);
+      handlers.set(event, list);
+    },
+  };
+}
+
+async function loadGeneratedOmpShim(
+  tsFilePath: string,
+  outMjsPath: string,
+): Promise<(pi: MockOmpApi) => void> {
+  const source = await readFile(tsFilePath, "utf8");
+  const transpiled = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.ESNext,
+      target: ts.ScriptTarget.ES2022,
+    },
+    fileName: tsFilePath,
+    reportDiagnostics: true,
+  });
+  assert.equal(
+    transpiled.diagnostics?.length ?? 0,
+    0,
+    `Unexpected diagnostics transpiling ${tsFilePath}: ${JSON.stringify(transpiled.diagnostics)}`,
+  );
+  await writeFile(outMjsPath, transpiled.outputText, "utf8");
+  const mod = (await import(`${pathToFileURL(outMjsPath).href}?t=${Date.now()}_${Math.random()}`)) as {
+    default: (pi: MockOmpApi) => void;
+  };
+  return mod.default;
+}
+
+test("materializer treats _*.md as directory templates and exposes cold-start directories", () => {
+  const files: WikiSourceFile[] = [
+    {
+      path: "index.md",
+      content: '---\nokf_version: "0.2"\ntitle: "Demo Wiki"\ndescription: "Root map"\n---\n',
+    },
+    {
+      path: "timeline/index.md",
+      content:
+        '---\nokf_version: "0.2"\ntitle: "Timeline"\ndescription: "Active schedules; reports go to ../reports/."\n---\n',
+    },
+    {
+      path: "timeline/_template.md",
+      content: "# Template without frontmatter\n\nPlaceholder.\n",
+    },
+    {
+      path: "reports/index.md",
+      content:
+        '---\nokf_version: "0.2"\ntitle: "Reports"\ndescription: "Milestone briefs; schedules go to ../timeline/."\n---\n',
+    },
+    {
+      path: "reports/_template.md",
+      content: "---\ntitle: Template\n---\nBody\n",
+    },
+  ];
+
+  const result = materializeWikiTree({ files });
+  assert.equal(result.nodes.length, 0);
+  assert.equal(result.diagnostics.length, 0);
+
+  const timelineDir = result.directories.find((d) => d.path === "timeline");
+  assert.ok(timelineDir);
+  assert.deepEqual(timelineDir.templates, ["_template.md"]);
+  assert.equal(timelineDir.activeNodes, 0);
+
+  const timelineIndexWrite = result.writes.find((w) => w.path === "timeline/index.md");
+  assert.ok(timelineIndexWrite);
+  assert.match(timelineIndexWrite.content, /> Template: \[_template\.md\]\(_template\.md\)/);
+  assert.match(timelineIndexWrite.content, /_No active nodes yet\._/);
+
+  // Cold-start root index must expose initialized directories even with 0 active nodes.
+  assert.equal(result.workingSet.rootIndex.length, 2);
+  assert.match(result.workingSet.rootIndex[0]!, /\[Reports\]\(reports\/index\.md\) `\[0\]`/);
+  assert.match(result.workingSet.rootIndex[1]!, /\[Timeline\]\(timeline\/index\.md\) `\[0\]`/);
+});
+
+test("materializer enforces promotion gate, supersession, cycles, backlinks, outlines, and recent trim", () => {
+  const bigBody = Array.from({ length: 260 }, (_, i) => `## Section ${i + 1}\n\n${"word ".repeat(12)}`).join("\n\n");
+  const recentLines = Array.from({ length: 25 }, (_, i) => `- Step ${i + 1}`).join("\n");
+
+  const files: WikiSourceFile[] = [
+    {
+      path: "decisions/index.md",
+      content: '---\ntitle: "Decisions"\ndescription: "Durable choices"\n---\n',
+    },
+    {
+      path: "decisions/old-rule.md",
+      content: '---\ntitle: "Old Rule"\ndescription: "Superseded rule"\nstatus: active\n---\nOld text.\n',
+    },
+    {
+      path: "decisions/new-rule.md",
+      content: [
+        "---",
+        'title: "New Rule"',
+        'description: "Use strict TS everywhere"',
+        "status: active",
+        "pinned: true",
+        "supersedes: [old-rule]",
+        "sources:",
+        "  - path: tsconfig.json#L1-L20",
+        "  - path: src/index.ts#L1-L10",
+        "---",
+        "Always compile with strict TypeScript. See [[big-node]] and [[missing-node]].",
+        "```md",
+        "[[ignored-in-fence]]",
+        "```",
+      ].join("\n"),
+    },
+    {
+      path: "decisions/unverified-pin.md",
+      content:
+        '---\ntitle: "Weak Pin"\ndescription: "Single source"\npinned: true\nsources: ["only-one.md"]\n---\nShould not join brief.\n',
+    },
+    {
+      path: "decisions/cycle-a.md",
+      content: '---\ntitle: "Cycle A"\ndescription: "A"\nsupersedes: [cycle-b]\n---\nA\n',
+    },
+    {
+      path: "decisions/cycle-b.md",
+      content: '---\ntitle: "Cycle B"\ndescription: "B"\nsupersedes: [cycle-a]\n---\nB\n',
+    },
+    {
+      path: "big-node.md",
+      content: `---\ntitle: "Big Node"\ndescription: "Large reference"\nsources: ["src/core/materializer.ts"]\n---\n${bigBody}\n`,
+    },
+    {
+      path: "_recent.md",
+      content: `---\ntitle: "Recent"\n---\n${recentLines}\n`,
+    },
+  ];
+
+  const result = materializeWikiTree({ files, inactivePaths: [".inactive/decisions/old-rule.md"] });
+
+  // Superseded old-rule avoids collision with existing `.inactive/decisions/old-rule.md`.
+  assert.equal(result.moves.length, 1);
+  assert.equal(result.moves[0]!.from, "decisions/old-rule.md");
+  assert.equal(result.moves[0]!.to, ".inactive/decisions/old-rule.2.md");
+  assert.equal(result.moves[0]!.reason, "superseded");
+
+  // Cycle reported and both nodes remain active.
+  assert.ok(result.diagnostics.some((d) => d.code === "supersedes_cycle"));
+  assert.ok(result.nodes.some((n) => n.path === "decisions/cycle-a.md"));
+  assert.ok(result.nodes.some((n) => n.path === "decisions/cycle-b.md"));
+
+  // Promotion gate admits 2-source pin and rejects 1-source pin.
+  assert.equal(result.workingSet.pinned.length, 1);
+  assert.match(result.workingSet.pinned[0]!, /Always compile with strict TypeScript/);
+  assert.ok(result.diagnostics.some((d) => d.code === "pin_rejected" && d.path === "decisions/unverified-pin.md"));
+
+  // Backlinks collected and fenced link ignored.
+  const bigNodeSummary = result.nodes.find((n) => n.path === "big-node.md");
+  assert.deepEqual(bigNodeSummary?.backlinks, ["decisions/new-rule.md"]);
+  assert.ok(result.diagnostics.some((d) => d.code === "dangling_link" && d.message.includes("missing-node")));
+  assert.ok(!result.diagnostics.some((d) => d.message.includes("ignored-in-fence")));
+
+  // >10KB outline generated.
+  const outlineWrite = result.writes.find((w) => w.path === "big-node.md" && w.reason === "outline");
+  assert.ok(outlineWrite);
+  assert.match(outlineWrite.content, /<!-- wiki:outline:start -->/);
+  assert.match(outlineWrite.content, /Sources: src\/core\/materializer\.ts/);
+
+  // _recent.md trimmed to 20 lines.
+  assert.ok(result.diagnostics.some((d) => d.code === "recent_trimmed"));
+  assert.equal(result.workingSet.continuity.split("\n").length, WIKI_BUDGETS.continuityLines);
+  assert.match(result.workingSet.continuity, /- Step 25$/);
+});
+
+test("materializer emits overcrowded maintenance hint above 15 direct nodes and folds root above 12", () => {
+  const files: WikiSourceFile[] = [
+    { path: "notes/index.md", content: '---\ntitle: "Notes"\ndescription: "Test folder"\n---\n' },
+    ...Array.from({ length: 16 }, (_, i) => ({
+      path: `notes/item-${String(i + 1).padStart(2, "0")}.md`,
+      content: `---\ntitle: "Item ${i + 1}"\ndescription: "Summary ${i + 1}"\n---\nBody ${i + 1}\n`,
+    })),
+  ];
+
+  const result = materializeWikiTree({ files });
+  assert.ok(result.diagnostics.some((d) => d.code === "directory_overcrowded" && d.path === "notes/index.md"));
+  assert.ok(result.workingSet.rootIndex.some((line) => line.includes("[Wiki maintenance hint]")));
+  // Folded: only the directory line + hint line, NOT all 16 leaf nodes.
+  assert.equal(result.workingSet.rootIndex.length, 2);
+
+  const composed = composeWorkingSet([
+    { mount: { id: "project", label: "demo", root: "wiki" }, parts: result.workingSet },
+  ]);
+  assert.ok(composed.text.length <= WIKI_BUDGETS.workingSetChars);
+});
+
+test("CLI init, add, compile, sync, and multi-harness context work end-to-end from a single source", async () => {
+  await withTempDir(async (dir) => {
+    // Pre-populate existing user files to prove non-destructive merging.
+    await writeFile(join(dir, "AGENTS.md"), "# My Repo Rules\n\nKeep code clean.\n", "utf8");
+    await writeFile(join(dir, "CLAUDE.md"), "# Existing Claude Notes\n", "utf8");
+
+    const initCode = await runCli([
+      "init",
+      "--preset",
+      "research",
+      "--harnesses",
+      "all",
+      "--cwd",
+      dir,
+      "--yes",
+    ]);
+    assert.equal(initCode, 0);
+
+    // Check wiki scaffold and template linking.
+    const timelineIndex = await readFile(join(dir, "wiki/timeline/index.md"), "utf8");
+    assert.match(timelineIndex, /> Template: \[_template\.md\]\(_template\.md\)/);
+    const rootIndex = await readFile(join(dir, "wiki/index.md"), "utf8");
+    assert.match(rootIndex, /\[Timeline & Work Packages\]\(timeline\/index\.md\) `\[0\]`/);
+    assert.match(rootIndex, /\[Reports & Milestone Briefs\]\(reports\/index\.md\) `\[0\]`/);
+
+    // Compile --check passes cleanly right after init.
+    const checkCode = await runCli(["compile", "--check", "--cwd", dir]);
+    assert.equal(checkCode, 0);
+
+    // Single source of truth: `.agents/skills/` and `.claude/skills/` are byte-identical.
+    const agentSkill = await readFile(join(dir, ".agents/skills/omniwiki/SKILL.md"), "utf8");
+    const claudeSkill = await readFile(join(dir, ".claude/skills/omniwiki/SKILL.md"), "utf8");
+    assert.equal(agentSkill, claudeSkill);
+
+    // Existing user text in AGENTS.md and CLAUDE.md preserved.
+    const agentsMd = await readFile(join(dir, "AGENTS.md"), "utf8");
+    assert.match(agentsMd, /# My Repo Rules/);
+    assert.match(agentsMd, /<!-- omniwiki:start -->/);
+
+    // Verify all 5 harness config files parse cleanly and have the local-aware hooks.
+    const claudeSettings = JSON.parse(await readFile(join(dir, ".claude/settings.json"), "utf8"));
+    assert.equal(claudeSettings.hooks.SessionStart[0].hooks[0].command, buildHookCommand("claude"));
+
+    const codexHooks = JSON.parse(await readFile(join(dir, ".codex/hooks.json"), "utf8"));
+    assert.equal(codexHooks.hooks.SessionStart[0].hooks[0].command, buildHookCommand("codex"));
+
+    const cursorHooks = JSON.parse(await readFile(join(dir, ".cursor/hooks.json"), "utf8"));
+    assert.equal(cursorHooks.hooks.sessionStart[0].command, buildHookCommand("cursor"));
+    await access(join(dir, ".cursor/rules/omniwiki.mdc"));
+
+    const agyHooks = JSON.parse(await readFile(join(dir, ".agents/hooks.json"), "utf8"));
+    assert.equal(agyHooks.omniwiki.SessionStart[0].command, buildHookCommand("antigravity"));
+
+    await access(join(dir, ".omp/extensions/omniwiki.ts"));
+
+    // Add extra modules after init.
+    const addCode = await runCli(["add", "specs", "tasks", "--cwd", dir]);
+    assert.equal(addCode, 0);
+    await access(join(dir, "wiki/specs/_template.md"));
+    await access(join(dir, "wiki/tasks/_template.md"));
+
+    // Write a verified pinned decision and verify compile + all 5 context formats.
+    await writeFile(
+      join(dir, "wiki/decisions/core--use-ts--2026-12-07.md"),
+      [
+        "---",
+        'okf_version: "0.2"',
+        'type: "Decision"',
+        'title: "Runtime language: TypeScript only"',
+        'description: "Single-language TS/Node runtime avoids TS+Python split."',
+        "status: active",
+        "pinned: true",
+        "generated:",
+        "  by: user",
+        "sources:",
+        "  - path: package.json",
+        "---",
+        "Use pure TypeScript for the CLI and zero-token materializer.",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const compileResult = await compileWikiTreeOnDisk(join(dir, "wiki"), { writable: true });
+    assert.equal(compileResult.applied, true);
+    assert.equal(compileResult.result.nodes.length, 1);
+
+    for (const fmt of ["claude", "codex", "cursor", "antigravity"] as const) {
+      const ctx = await buildSessionContext(dir, { format: fmt, compile: false });
+      const json = JSON.parse(ctx.formatted) as Record<string, unknown>;
+      if (fmt === "claude" || fmt === "codex") {
+        const out = json.hookSpecificOutput as { hookEventName: string; additionalContext: string };
+        assert.equal(out.hookEventName, "SessionStart");
+        assert.match(out.additionalContext, /Runtime language: TypeScript only/);
+        assert.match(out.additionalContext, /Timeline & Work Packages/);
+      } else if (fmt === "cursor") {
+        assert.match(String(json.additional_context), /Runtime language: TypeScript only/);
+      } else {
+        const steps = json.injectSteps as Array<{ systemMessage: { systemMessage: string } }>;
+        assert.match(steps[0]!.systemMessage.systemMessage, /Runtime language: TypeScript only/);
+      }
+    }
+
+    // Sync is idempotent.
+    const syncCode = await runCli(["sync", "--cwd", dir]);
+    assert.equal(syncCode, 0);
+  });
+});
+
+test("CLI rejects wiki-dir escaping repository root", async () => {
+  await withTempDir(async (dir) => {
+    await assert.rejects(
+      () => runCli(["init", "--preset", "minimal", "--wiki-dir", "../outside", "--cwd", dir, "--yes"]),
+      /Invalid repository-relative path|escapes project root/,
+    );
+  });
+});
+
+test("supersedes archival followed by a second compile --check exits 0 with zero dangling_supersedes", async () => {
+  await withTempDir(async (dir) => {
+    assert.equal(
+      await runCli(["init", "--preset", "minimal", "--harnesses", "none", "--cwd", dir, "--yes"]),
+      0,
+    );
+    assert.equal(await runCli(["add", "decisions", "--cwd", dir]), 0);
+
+    await writeFile(
+      join(dir, "wiki/decisions/old-rule.md"),
+      [
+        "---",
+        'okf_version: "0.2"',
+        'title: "Old Rule"',
+        'description: "Initial approach replaced later."',
+        "status: active",
+        "---",
+        "Legacy approach.",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    await writeFile(
+      join(dir, "wiki/decisions/new-rule.md"),
+      [
+        "---",
+        'okf_version: "0.2"',
+        'title: "New Rule"',
+        'description: "Current canonical rule."',
+        "status: active",
+        "supersedes: [old-rule]",
+        "---",
+        "Current approach.",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const firstCompile = await compileWikiTreeOnDisk(join(dir, "wiki"), { writable: true });
+    assert.equal(firstCompile.applied, true);
+    assert.equal(firstCompile.result.moves.length, 1);
+    assert.equal(firstCompile.result.moves[0]!.from, "decisions/old-rule.md");
+    assert.equal(firstCompile.result.moves[0]!.to, ".inactive/decisions/old-rule.md");
+    await access(join(dir, "wiki/.inactive/decisions/old-rule.md"));
+
+    // Second compile --check must exit 0 with zero dangling_supersedes diagnostics.
+    const secondCheck = runCliSubprocess(["compile", "--check", "--json", "--cwd", dir]);
+    assert.equal(secondCheck.status, 0, `stderr: ${secondCheck.stderr}\nstdout: ${secondCheck.stdout}`);
+    const payload = JSON.parse(secondCheck.stdout) as {
+      applied: boolean;
+      writes: unknown[];
+      moves: unknown[];
+      diagnostics: Array<{ code: string; path: string }>;
+    };
+    assert.equal(payload.applied, false);
+    assert.equal(payload.writes.length, 0);
+    assert.equal(payload.moves.length, 0);
+    assert.equal(
+      payload.diagnostics.filter((d) => d.code === "dangling_supersedes").length,
+      0,
+    );
+    assert.equal(payload.diagnostics.length, 0);
+  });
+
+  // Also verify collision-suffixed `.inactive/...2.md` satisfies supersedes, while nonexistent keys still warn.
+  const unit = materializeWikiTree({
+    files: [
+      {
+        path: "decisions/index.md",
+        content: '---\ntitle: "Decisions"\ndescription: "Choices"\n---\n',
+      },
+      {
+        path: "decisions/v3.md",
+        content:
+          '---\ntitle: "V3"\ndescription: "Latest"\nsupersedes: [v1, does-not-exist]\n---\nBody\n',
+      },
+    ],
+    inactivePaths: [".inactive/decisions/v1.2.md"],
+  });
+  const dangling = unit.diagnostics.filter((d) => d.code === "dangling_supersedes");
+  assert.equal(dangling.length, 1);
+  assert.match(dangling[0]!.message, /does-not-exist/);
+});
+
+test(">10 KB pinned node Wiki Brief strips outline block cleanly and extracts ## Wiki Brief under # Title", async () => {
+  await withTempDir(async (dir) => {
+    assert.equal(
+      await runCli(["init", "--preset", "minimal", "--harnesses", "none", "--cwd", dir, "--yes"]),
+      0,
+    );
+    assert.equal(await runCli(["add", "decisions", "--cwd", dir]), 0);
+
+    const longSections = Array.from(
+      { length: 240 },
+      (_, i) => `## Section ${i + 1}\n\n${"detail ".repeat(14)}`,
+    ).join("\n\n");
+
+    await writeFile(
+      join(dir, "wiki/decisions/brief-contract.md"),
+      [
+        "---",
+        'okf_version: "0.2"',
+        'title: "CLI Behavior Contract"',
+        'description: "Fallback description should not shadow Wiki Brief."',
+        "status: active",
+        "pinned: true",
+        "sources:",
+        "  - path: src/cli/index.ts",
+        "  - path: bin/omniwiki.js",
+        "---",
+        "# CLI Behavior Contract",
+        "",
+        "## Wiki Brief",
+        "",
+        "Always reject unknown CLI flags with exit 1 and keep compile --check read-only.",
+        "",
+        longSections,
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    await writeFile(
+      join(dir, "wiki/decisions/structured-adr.md"),
+      [
+        "---",
+        'okf_version: "0.2"',
+        'title: "Structured ADR"',
+        'description: "Use deterministic zero-token indexing for all folders."',
+        "status: active",
+        "pinned: true",
+        "sources:",
+        "  - path: src/core/materializer.ts",
+        "  - path: src/core/compile.ts",
+        "---",
+        "# Structured ADR",
+        "",
+        "## Context and Problem Statement",
+        "",
+        "Long context prose that should not replace the concise routing description.",
+        "",
+        longSections,
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    // First compile injects >10KB section outline banners into both files on disk.
+    const first = await compileWikiTreeOnDisk(join(dir, "wiki"), { writable: true });
+    assert.equal(first.applied, true);
+
+    const onDiskBrief = await readFile(join(dir, "wiki/decisions/brief-contract.md"), "utf8");
+    const onDiskAdr = await readFile(join(dir, "wiki/decisions/structured-adr.md"), "utf8");
+    assert.match(onDiskBrief, /<!-- wiki:outline:start -->/);
+    assert.match(onDiskBrief, /> Section outline/);
+    assert.match(onDiskAdr, /<!-- wiki:outline:start -->/);
+
+    // Second compile / session context reads the outlined files back and builds Wiki Brief.
+    const second = await compileWikiTreeOnDisk(join(dir, "wiki"), { writable: false });
+    assert.equal(second.result.writes.length, 0);
+    assert.equal(second.result.diagnostics.length, 0);
+
+    const briefLine = second.result.workingSet.pinned.find((line) =>
+      line.includes("CLI Behavior Contract"),
+    );
+    assert.ok(briefLine, "Expected CLI Behavior Contract in Wiki Brief");
+    assert.match(
+      briefLine,
+      /Always reject unknown CLI flags with exit 1 and keep compile --check read-only\./,
+    );
+    assert.doesNotMatch(briefLine, /Section outline|wiki:outline|> -/);
+
+    const adrLine = second.result.workingSet.pinned.find((line) => line.includes("Structured ADR"));
+    assert.ok(adrLine, "Expected Structured ADR in Wiki Brief");
+    assert.match(adrLine, /Use deterministic zero-token indexing for all folders\./);
+    assert.doesNotMatch(adrLine, /Section outline|wiki:outline|Context and Problem Statement|> -/);
+
+    const ctx = await buildSessionContext(dir, { format: "plain", compile: false });
+    assert.doesNotMatch(ctx.markdown, /Section outline/);
+    assert.match(ctx.markdown, /Always reject unknown CLI flags with exit 1/);
+  });
+});
+
+test("corrupted YAML in <dir>/index.md emits invalid_frontmatter and is not silently overwritten by compile", async () => {
+  await withTempDir(async (dir) => {
+    assert.equal(
+      await runCli(["init", "--preset", "minimal", "--harnesses", "none", "--cwd", dir, "--yes"]),
+      0,
+    );
+    assert.equal(await runCli(["add", "decisions", "--cwd", dir]), 0);
+
+    const corruptedIndexPath = join(dir, "wiki/decisions/index.md");
+    const corruptedContent = [
+      "---",
+      "title: [unterminated yaml",
+      "description: broken",
+      "---",
+      "",
+      "Custom user prose that compile must never silently wipe.",
+      "",
+    ].join("\n");
+    await writeFile(corruptedIndexPath, corruptedContent, "utf8");
+
+    const compiled = await compileWikiTreeOnDisk(join(dir, "wiki"), { writable: true });
+    assert.equal(compiled.applied, true);
+    assert.ok(
+      compiled.result.diagnostics.some(
+        (d) => d.code === "invalid_frontmatter" && d.path === "decisions/index.md",
+      ),
+    );
+    assert.ok(
+      !compiled.result.diagnostics.some(
+        (d) => d.code === "directory_missing_description" && d.path === "decisions/index.md",
+      ),
+    );
+    assert.ok(!compiled.result.writes.some((w) => w.path === "decisions/index.md"));
+
+    // File on disk must remain byte-for-byte untouched.
+    assert.equal(await readFile(corruptedIndexPath, "utf8"), corruptedContent);
+
+    // compile --check --json must exit 1 and report invalid_frontmatter.
+    const check = runCliSubprocess(["compile", "--check", "--json", "--cwd", dir]);
+    assert.equal(check.status, 1);
+    const json = JSON.parse(check.stdout) as { diagnostics: Array<{ code: string; path: string }> };
+    assert.ok(
+      json.diagnostics.some(
+        (d) => d.code === "invalid_frontmatter" && d.path === "decisions/index.md",
+      ),
+    );
+  });
+});
+
+test(
+  "read-only wiki/ fails fast (<500ms) with non-zero exit code on writable compile",
+  { skip: process.platform === "win32" || process.getuid?.() === 0 },
+  async () => {
+    await withTempDir(async (dir) => {
+      assert.equal(
+        await runCli(["init", "--preset", "minimal", "--harnesses", "none", "--cwd", dir, "--yes"]),
+        0,
+      );
+      const wikiRoot = join(dir, "wiki");
+      await chmod(wikiRoot, 0o555);
+      try {
+        const startDirect = performance.now();
+        const direct = await compileWikiTreeOnDisk(wikiRoot, { writable: true });
+        const directMs = performance.now() - startDirect;
+
+        assert.equal(direct.applied, false);
+        assert.ok(direct.lockError && direct.lockError.length > 0, "Expected lockError on read-only wiki/");
+        assert.ok(
+          directMs < 500,
+          `Expected compileWikiTreeOnDisk to fail fast (<500ms) on read-only dir, took ${directMs.toFixed(1)}ms`,
+        );
+
+        const startInProcessCli = performance.now();
+        const inProcessCode = await runCli(["compile", "--cwd", dir]);
+        const inProcessMs = performance.now() - startInProcessCli;
+        assert.equal(inProcessCode, 1, `Expected exit 1 from runCli on read-only compile, got ${inProcessCode}`);
+        assert.ok(
+          inProcessMs < 500,
+          `Expected runCli compile to fail fast (<500ms) without 2s spin, took ${inProcessMs.toFixed(1)}ms`,
+        );
+
+        const startCli = performance.now();
+        const cli = runCliSubprocess(["compile", "--json", "--cwd", dir]);
+        const cliMs = performance.now() - startCli;
+
+        assert.equal(cli.status, 1, `Expected exit 1 on read-only compile, got ${cli.status}`);
+        assert.match(cli.stderr, /Failed to apply compile/);
+        const payload = JSON.parse(cli.stdout) as { applied: boolean; lockError?: string };
+        assert.equal(payload.applied, false);
+        assert.ok(payload.lockError && payload.lockError.length > 0);
+        assert.ok(
+          cliMs < 1500,
+          `Expected CLI subprocess compile to fail well under 2s spin timeout, took ${cliMs.toFixed(1)}ms`,
+        );
+      } finally {
+        await chmod(wikiRoot, 0o755);
+      }
+    });
+  },
+);
+
+test("Working Set strictly obeys rootIndexChars and workingSetChars budgets and stays under 10k chars with operating rules", () => {
+  assert.equal(WIKI_BUDGETS.workingSetChars, 7200);
+  assert.equal(WIKI_BUDGETS.rootIndexChars, 4400);
+
+  const manyPinned = Array.from(
+    { length: 40 },
+    (_, i) =>
+      `- **Rule ${i + 1}**: ${"Invariant detail ".repeat(8)}([decisions/r-${i + 1}.md](decisions/r-${i + 1}.md))`,
+  );
+  const longContinuity = Array.from(
+    { length: 20 },
+    (_, i) => `- Continuity step ${i + 1}: ${"checkpoint notes ".repeat(5)}`,
+  ).join("\n");
+  const manyRootEntries = Array.from(
+    { length: 120 },
+    (_, i) =>
+      `- [Directory ${String(i + 1).padStart(3, "0")}](dir-${i + 1}/index.md) \`[4]\` — ${"Routing scope description ".repeat(4)}`,
+  );
+
+  // Case A: All three sections heavily saturated with a custom root (`docs/wiki`).
+  const saturated = composeWorkingSet([
+    {
+      mount: { id: "project", label: "demo", root: "docs/wiki" },
+      parts: { pinned: manyPinned, continuity: longContinuity, rootIndex: manyRootEntries },
+    },
+  ]);
+  assert.ok(
+    saturated.text.length <= WIKI_BUDGETS.workingSetChars,
+    `Working Set length ${saturated.text.length} exceeded ${WIKI_BUDGETS.workingSetChars}`,
+  );
+  assert.ok(saturated.omitted.pinned > 0);
+  assert.ok(saturated.omitted.continuity > 0);
+  assert.ok(saturated.omitted.rootIndex > 0);
+
+  const pinnedSection = extractMarkdownSection(saturated.text, "## Wiki Brief (verified invariants)");
+  assert.ok(pinnedSection.length <= WIKI_BUDGETS.pinnedChars);
+  assert.match(pinnedSection, /see docs\/wiki\/index\.md/);
+  assert.doesNotMatch(pinnedSection, /see wiki index\.md/);
+
+  const continuitySection = extractMarkdownSection(saturated.text, "## Continuity (_recent.md)");
+  assert.ok(continuitySection.length <= WIKI_BUDGETS.continuityChars);
+
+  const saturatedRootSection = extractMarkdownSection(saturated.text, "## Root routing index");
+  assert.ok(saturatedRootSection.length <= WIKI_BUDGETS.rootIndexChars);
+
+  // Case B: Empty pinned + continuity so `rootIndexChars` is the binding ceiling (heading included!).
+  const rootOnly = composeWorkingSet([
+    {
+      mount: { id: "project", label: "demo", root: "wiki" },
+      parts: { pinned: [], continuity: "", rootIndex: manyRootEntries },
+    },
+  ]);
+  const rootOnlySection = extractMarkdownSection(rootOnly.text, "## Root routing index");
+  assert.ok(
+    rootOnlySection.length <= WIKI_BUDGETS.rootIndexChars,
+    `Root index section ${rootOnlySection.length} exceeded rootIndexChars ${WIKI_BUDGETS.rootIndexChars}`,
+  );
+  assert.ok(rootOnly.text.length <= WIKI_BUDGETS.workingSetChars);
+
+  // Operating rules + max Working Set stay safely below Claude Code's 10,000-char preview cap.
+  const combinedActual = buildWikiOperatingRules("wiki").length + 2 + saturated.text.length;
+  const combinedCeiling =
+    buildWikiOperatingRules("docs/wiki").length + 2 + WIKI_BUDGETS.workingSetChars;
+  assert.ok(combinedActual < 10_000, `Expected combinedActual < 10000, got ${combinedActual}`);
+  assert.ok(combinedCeiling < 10_000, `Expected combinedCeiling < 10000, got ${combinedCeiling}`);
+});
+
+test(
+  "generated hooks execute via local node_modules/.bin/omniwiki when omniwiki is absent from PATH",
+  { skip: process.platform === "win32" },
+  async () => {
+    await withTempDir(async (workspace) => {
+      const projectDir = join(workspace, "project");
+      const otherDir = join(workspace, "other-cwd");
+      await mkdir(projectDir, { recursive: true });
+      await mkdir(otherDir, { recursive: true });
+      const restrictedBin = await createRestrictedNodeBinDir(workspace);
+      const restrictedEnv = buildRestrictedEnv(restrictedBin);
+
+      assert.equal(
+        await runCli(["init", "--preset", "minimal", "--harnesses", "all", "--cwd", projectDir, "--yes"]),
+        0,
+      );
+      assert.equal(await runCli(["add", "decisions", "--cwd", projectDir]), 0);
+      await writeFile(
+        join(projectDir, "wiki/decisions/local-hook-invariant.md"),
+        [
+          "---",
+          'okf_version: "0.2"',
+          'title: "Local Hook Invariant"',
+          'description: "Hooks resolve local node_modules/.bin/omniwiki without global PATH."',
+          "status: active",
+          "pinned: true",
+          "generated:",
+          "  by: user",
+          "sources:",
+          "  - path: package.json",
+          "---",
+          "Local binary hook resolution verified.",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      assert.equal(await runCli(["compile", "--cwd", projectDir]), 0);
+
+      const claudeSettings = JSON.parse(
+        await readFile(join(projectDir, ".claude/settings.json"), "utf8"),
+      ) as { hooks: { SessionStart: Array<{ hooks: Array<{ command: string }> }> } };
+      const codexHooks = JSON.parse(
+        await readFile(join(projectDir, ".codex/hooks.json"), "utf8"),
+      ) as { hooks: { SessionStart: Array<{ hooks: Array<{ command: string }> }> } };
+      const cursorHooks = JSON.parse(
+        await readFile(join(projectDir, ".cursor/hooks.json"), "utf8"),
+      ) as { hooks: { sessionStart: Array<{ command: string }> } };
+      const agyHooks = JSON.parse(
+        await readFile(join(projectDir, ".agents/hooks.json"), "utf8"),
+      ) as { omniwiki: { SessionStart: Array<{ command: string }> } };
+
+      const hookEntries = [
+        { format: "claude" as const, command: claudeSettings.hooks.SessionStart[0]!.hooks[0]!.command },
+        { format: "codex" as const, command: codexHooks.hooks.SessionStart[0]!.hooks[0]!.command },
+        { format: "cursor" as const, command: cursorHooks.hooks.sessionStart[0]!.command },
+        { format: "antigravity" as const, command: agyHooks.omniwiki.SessionStart[0]!.command },
+      ];
+
+      // Without local node_modules/.bin/omniwiki and without global PATH entry: must exit 1 (never 127).
+      const missingRun = spawnSync("/bin/sh", ["-c", hookEntries[0]!.command], {
+        cwd: projectDir,
+        env: restrictedEnv,
+        encoding: "utf8",
+      });
+      assert.equal(missingRun.status, 1, `Expected exit 1 (not 127), got ${missingRun.status}`);
+      assert.match(missingRun.stderr, /omniwiki: not found/);
+
+      // Install local-only node_modules/.bin/omniwiki symlink (still absent from PATH).
+      await mkdir(join(projectDir, "node_modules/.bin"), { recursive: true });
+      await symlink(CLI_BIN, join(projectDir, "node_modules/.bin/omniwiki"));
+
+      for (const entry of hookEntries) {
+        const res = spawnSync("/bin/sh", ["-c", entry.command], {
+          cwd: projectDir,
+          env: restrictedEnv,
+          encoding: "utf8",
+        });
+        assert.equal(
+          res.status,
+          0,
+          `Hook ${entry.format} exited ${res.status}; stderr=${res.stderr}; stdout=${res.stdout}`,
+        );
+        const parsed = JSON.parse(res.stdout) as Record<string, unknown>;
+        if (entry.format === "claude" || entry.format === "codex") {
+          const out = parsed.hookSpecificOutput as { hookEventName: string; additionalContext: string };
+          assert.equal(out.hookEventName, "SessionStart");
+          assert.match(out.additionalContext, /Local Hook Invariant/);
+        } else if (entry.format === "cursor") {
+          assert.match(String(parsed.additional_context), /Local Hook Invariant/);
+        } else {
+          const steps = parsed.injectSteps as Array<{ systemMessage: { systemMessage: string } }>;
+          assert.match(steps[0]!.systemMessage.systemMessage, /Local Hook Invariant/);
+        }
+      }
+
+      // Claude hook executed from a different cwd resolves local binary and context via CLAUDE_PROJECT_DIR.
+      const claudeViaEnv = spawnSync("/bin/sh", ["-c", hookEntries[0]!.command], {
+        cwd: otherDir,
+        env: buildRestrictedEnv(restrictedBin, { CLAUDE_PROJECT_DIR: projectDir }),
+        encoding: "utf8",
+      });
+      assert.equal(claudeViaEnv.status, 0, `stderr=${claudeViaEnv.stderr}`);
+      const claudeEnvJson = JSON.parse(claudeViaEnv.stdout) as {
+        hookSpecificOutput: { additionalContext: string };
+      };
+      assert.match(claudeEnvJson.hookSpecificOutput.additionalContext, /Local Hook Invariant/);
+
+      // Legacy hook deduplication + idempotent sync preserves user custom hooks.
+      await writeFile(
+        join(projectDir, ".claude/settings.json"),
+        `${JSON.stringify(
+          {
+            hooks: {
+              SessionStart: [
+                { matcher: "startup", hooks: [{ type: "command", command: "echo user-hook" }] },
+                {
+                  matcher: "startup|clear|compact",
+                  hooks: [{ type: "command", command: "omniwiki context --format claude" }],
+                },
+              ],
+            },
+          },
+          null,
+          2,
+        )}\n`,
+        "utf8",
+      );
+      const firstSync = await syncHarnessAdapters(projectDir, "wiki", ["claude"]);
+      assert.ok(firstSync.written.includes(".claude/settings.json"));
+      const mergedSettings = JSON.parse(
+        await readFile(join(projectDir, ".claude/settings.json"), "utf8"),
+      ) as { hooks: { SessionStart: Array<{ hooks: Array<{ command: string }> }> } };
+      assert.equal(mergedSettings.hooks.SessionStart.length, 2);
+      assert.equal(mergedSettings.hooks.SessionStart[0]!.hooks[0]!.command, "echo user-hook");
+      assert.equal(
+        mergedSettings.hooks.SessionStart[1]!.hooks[0]!.command,
+        buildHookCommand("claude"),
+      );
+
+      const secondSync = await syncHarnessAdapters(projectDir, "wiki", ["claude"]);
+      assert.ok(secondSync.unchanged.includes(".claude/settings.json"));
+    });
+  },
+);
+
+test("OMP dual-entry guard registers only 1 handler, resolves subdirectory via findProjectRoot, and uses custom --wiki-dir in fallback", async () => {
+  await withTempDir(async (workspace) => {
+    const projectDir = join(workspace, "omp-app");
+    const nestedDir = join(projectDir, "packages/web/src");
+    await mkdir(nestedDir, { recursive: true });
+    const restrictedBin = await createRestrictedNodeBinDir(workspace);
+
+    assert.equal(
+      await runCli([
+        "init",
+        "--preset",
+        "minimal",
+        "--wiki-dir",
+        "docs/wiki",
+        "--harnesses",
+        "omp",
+        "--cwd",
+        projectDir,
+        "--yes",
+      ]),
+      0,
+    );
+    assert.equal(await runCli(["add", "decisions", "--cwd", projectDir]), 0);
+    await writeFile(
+      join(projectDir, "docs/wiki/decisions/omp-subdir-rule.md"),
+      [
+        "---",
+        'okf_version: "0.2"',
+        'title: "OMP Subdirectory Rule"',
+        'description: "OMP extension resolves project root from nested directories."',
+        "status: active",
+        "pinned: true",
+        "generated:",
+        "  by: user",
+        "sources:",
+        "  - path: package.json",
+        "---",
+        "OMP context loaded from nested directory.",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    assert.equal(await runCli(["compile", "--cwd", projectDir]), 0);
+
+    const shimTsPath = join(projectDir, ".omp/extensions/omniwiki.ts");
+    const shimSource = await readFile(shimTsPath, "utf8");
+    assert.match(shimSource, /OmniWiki context unavailable; read docs\/wiki\/index\.md directly\./);
+    assert.doesNotMatch(shimSource, /read wiki\/index\.md directly/);
+
+    const activateShim = await loadGeneratedOmpShim(
+      shimTsPath,
+      join(workspace, "omp-shim-compiled.mjs"),
+    );
+
+    // Dual-entry guard: package extension first, then generated shim -> only 1 handler registered.
+    const piPkgFirst = createMockOmpApi();
+    activateOmpPackageExtension(piPkgFirst);
+    activateShim(piPkgFirst);
+    assert.equal(piPkgFirst.__omniwikiActivated, true);
+    assert.equal(piPkgFirst.handlers.get("before_agent_start")?.length, 1);
+
+    // Dual-entry guard: generated shim first, then package extension -> only 1 handler registered.
+    const piShimFirst = createMockOmpApi();
+    activateShim(piShimFirst);
+    activateOmpPackageExtension(piShimFirst);
+    assert.equal(piShimFirst.__omniwikiActivated, true);
+    assert.equal(piShimFirst.handlers.get("before_agent_start")?.length, 1);
+
+    const prevCwd = process.cwd();
+    const prevPath = process.env.PATH;
+    try {
+      process.chdir(nestedDir);
+
+      // Package extension resolves custom docs/wiki from nested subdirectory via findProjectRoot.
+      const piSub = createMockOmpApi();
+      activateOmpPackageExtension(piSub);
+      const pkgBeforeStart = piSub.handlers.get("before_agent_start")![0]!;
+      const pkgCompact = piSub.handlers.get("session_compact")![0]!;
+
+      const firstInject = (await pkgBeforeStart()) as
+        | { message: { customType: string; content: string; display: boolean } }
+        | undefined;
+      assert.ok(firstInject);
+      assert.equal(firstInject.message.customType, "omniwiki-context");
+      assert.equal(firstInject.message.display, false);
+      assert.match(firstInject.message.content, /OMP Subdirectory Rule/);
+      assert.match(firstInject.message.content, /docs\/wiki\//);
+
+      // Second invocation before compaction is suppressed; session_compact re-arms it.
+      assert.equal(await pkgBeforeStart(), undefined);
+      pkgCompact();
+      const afterCompact = (await pkgBeforeStart()) as
+        | { message: { content: string } }
+        | undefined;
+      assert.ok(afterCompact);
+      assert.match(afterCompact.message.content, /OMP Subdirectory Rule/);
+
+      // Generated shim without omniwiki on PATH or local node_modules returns custom --wiki-dir fallback.
+      if (process.platform !== "win32") {
+        process.env.PATH = `${restrictedBin}:/bin:/usr/bin`;
+        const piFallback = createMockOmpApi();
+        activateShim(piFallback);
+        const shimBeforeStart = piFallback.handlers.get("before_agent_start")![0]!;
+        const shimSessionStart = piFallback.handlers.get("session_start")![0]!;
+
+        const fallbackResult = shimBeforeStart() as { message: { content: string } };
+        assert.equal(
+          fallbackResult.message.content,
+          "OmniWiki context unavailable; read docs/wiki/index.md directly.",
+        );
+
+        // Once local node_modules/.bin/omniwiki exists at project root, generated shim resolves it from nested subdir!
+        await mkdir(join(projectDir, "node_modules/.bin"), { recursive: true });
+        await symlink(CLI_BIN, join(projectDir, "node_modules/.bin/omniwiki"));
+        shimSessionStart();
+        const localResult = shimBeforeStart() as { message: { content: string } };
+        assert.match(localResult.message.content, /OMP Subdirectory Rule/);
+      }
+    } finally {
+      process.chdir(prevCwd);
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+    }
+  });
+});
+
+test("syncCodex preserves TOML root scoping when .codex/config.toml has [profiles.default] and commented key", async () => {
+  const parseTomlWithPython = (tomlText: string): Record<string, unknown> => {
+    const res = spawnSync(
+      "python3",
+      ["-c", "import json, sys, tomllib; print(json.dumps(tomllib.loads(sys.stdin.read())))"],
+      { input: tomlText, encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, `python3 tomllib failed: ${res.stderr}`);
+    return JSON.parse(res.stdout) as Record<string, unknown>;
+  };
+
+  await withTempDir(async (dir) => {
+    const codexDir = join(dir, ".codex");
+    const configPath = join(codexDir, "config.toml");
+    await mkdir(codexDir, { recursive: true });
+
+    // Fixture A: commented key + [profiles.default] table header.
+    const fixtureA = [
+      "# Existing Codex config",
+      '# project_doc_fallback_filenames = ["OLD.md"]',
+      "",
+      "[profiles.default]",
+      'model = "gpt-5"',
+      "",
+    ].join("\n");
+    await writeFile(configPath, fixtureA, "utf8");
+
+    const firstSync = await syncHarnessAdapters(dir, "wiki", ["codex"]);
+    assert.ok(firstSync.written.includes(".codex/config.toml"));
+    const updatedA = await readFile(configPath, "utf8");
+
+    const keyPos = updatedA.indexOf('project_doc_fallback_filenames = ["AGENTS.md"]');
+    const tablePos = updatedA.indexOf("[profiles.default]");
+    assert.ok(keyPos >= 0 && tablePos > keyPos, `Key must appear before [profiles.default]:\n${updatedA}`);
+    assert.match(updatedA, /# project_doc_fallback_filenames = \["OLD\.md"\]/);
+    assert.match(updatedA, /model = "gpt-5"/);
+
+    const parsedA = parseTomlWithPython(updatedA);
+    assert.deepEqual(parsedA.project_doc_fallback_filenames, ["AGENTS.md"]);
+    assert.deepEqual((parsedA.profiles as Record<string, unknown>).default, { model: "gpt-5" });
+
+    // Second sync is 100% idempotent.
+    const secondSync = await syncHarnessAdapters(dir, "wiki", ["codex"]);
+    assert.ok(secondSync.unchanged.includes(".codex/config.toml"));
+
+    // Fixture B: existing root-level project_doc_fallback_filenames is preserved untouched.
+    const fixtureB = [
+      'project_doc_fallback_filenames = ["CUSTOM.md"]',
+      "",
+      "[profiles.default]",
+      'model = "gpt-5"',
+      "",
+    ].join("\n");
+    await writeFile(configPath, fixtureB, "utf8");
+    const syncB = await syncHarnessAdapters(dir, "wiki", ["codex"]);
+    assert.ok(syncB.unchanged.includes(".codex/config.toml"));
+    assert.equal(await readFile(configPath, "utf8"), fixtureB);
+
+    // Fixture C: key set only inside [profiles.default] still gets root-level fallback added above it.
+    const fixtureC = [
+      "[profiles.default]",
+      'model = "gpt-5"',
+      'project_doc_fallback_filenames = ["PROFILE_ONLY.md"]',
+      "",
+    ].join("\n");
+    await writeFile(configPath, fixtureC, "utf8");
+    await syncHarnessAdapters(dir, "wiki", ["codex"]);
+    const updatedC = await readFile(configPath, "utf8");
+    const parsedC = parseTomlWithPython(updatedC);
+    assert.deepEqual(parsedC.project_doc_fallback_filenames, ["AGENTS.md"]);
+    assert.deepEqual((parsedC.profiles as Record<string, unknown>).default, {
+      model: "gpt-5",
+      project_doc_fallback_filenames: ["PROFILE_ONLY.md"],
+    });
+
+    // Fixture D: leading UTF-8 BOM before [profiles.default] must not leave a mid-file BOM.
+    const fixtureD = '\uFEFF[profiles.default]\nmodel = "gpt-5"\n';
+    await writeFile(configPath, fixtureD, "utf8");
+    const syncD1 = await syncHarnessAdapters(dir, "wiki", ["codex"]);
+    assert.ok(syncD1.written.includes(".codex/config.toml"));
+    const updatedD = await readFile(configPath, "utf8");
+    assert.ok(!updatedD.includes("\uFEFF"), `Unexpected BOM left in TOML:\n${updatedD}`);
+    const parsedD = parseTomlWithPython(updatedD);
+    assert.deepEqual(parsedD.project_doc_fallback_filenames, ["AGENTS.md"]);
+    assert.deepEqual((parsedD.profiles as Record<string, unknown>).default, { model: "gpt-5" });
+    const syncD2 = await syncHarnessAdapters(dir, "wiki", ["codex"]);
+    assert.ok(syncD2.unchanged.includes(".codex/config.toml"));
+  });
+});
+
+test("buildSessionContext returns valid native hook JSON even when .omniwiki.json is malformed", async () => {
+  await withTempDir(async (dir) => {
+    await writeFile(join(dir, ".omniwiki.json"), "{ not valid json", "utf8");
+
+    for (const fmt of ["claude", "codex", "cursor", "antigravity", "plain"] as const) {
+      const ctx = await buildSessionContext(dir, { format: fmt, compile: false });
+      assert.equal(ctx.available, false);
+      assert.match(ctx.markdown, /OmniWiki context unavailable/);
+      assert.match(ctx.markdown, /wiki\/index\.md/);
+
+      if (fmt === "plain") continue;
+      const parsed = JSON.parse(ctx.formatted) as Record<string, unknown>;
+      if (fmt === "claude" || fmt === "codex") {
+        const out = parsed.hookSpecificOutput as { hookEventName: string; additionalContext: string };
+        assert.equal(out.hookEventName, "SessionStart");
+        assert.match(out.additionalContext, /OmniWiki context unavailable/);
+      } else if (fmt === "cursor") {
+        assert.match(String(parsed.additional_context), /OmniWiki context unavailable/);
+      } else {
+        const steps = parsed.injectSteps as Array<{ systemMessage: { systemMessage: string } }>;
+        assert.match(steps[0]!.systemMessage.systemMessage, /OmniWiki context unavailable/);
+      }
+    }
+
+    // Subprocess context command also exits 0 and emits valid native JSON.
+    const sub = runCliSubprocess(["context", "--format", "claude", "--cwd", dir]);
+    assert.equal(sub.status, 0, `stderr=${sub.stderr}`);
+    const subJson = JSON.parse(sub.stdout) as {
+      hookSpecificOutput: { hookEventName: string; additionalContext: string };
+    };
+    assert.equal(subJson.hookSpecificOutput.hookEventName, "SessionStart");
+    assert.match(subJson.hookSpecificOutput.additionalContext, /OmniWiki context unavailable/);
+  });
+});
+
+test("resolveConfinedPath guards against lexical absolute and traversal typos while allowing ..foo and user symlinks", async () => {
+  await withTempDir(async (workspace) => {
+    const projectDir = join(workspace, "project");
+    const sharedWikiDir = join(workspace, "shared-wiki");
+    await mkdir(projectDir, { recursive: true });
+    await mkdir(sharedWikiDir, { recursive: true });
+
+    // Lexical typo rejections: absolute POSIX/Windows/UNC, parent traversal, empty/dot/NUL.
+    for (const bad of [
+      "/abs/path",
+      "/etc/evil",
+      "C:\\outside",
+      "\\\\server\\share",
+      "../escape",
+      "docs/../../escape",
+      ".",
+      "",
+      "wiki\0bad",
+    ]) {
+      assert.throws(
+        () => resolveConfinedPath(projectDir, bad),
+        /Invalid repository-relative path|Path escapes project root/,
+        `Expected resolveConfinedPath to reject ${JSON.stringify(bad)}`,
+      );
+    }
+
+    // Valid dot-prefixed directory names like `..foo` must be allowed.
+    assert.equal(resolveConfinedPath(projectDir, "..foo"), resolve(projectDir, "..foo"));
+    assert.equal(resolveConfinedPath(projectDir, "docs/..bar"), resolve(projectDir, "docs/..bar"));
+
+    // End-to-end init + compile --check with `--wiki-dir ..foo` succeeds.
+    assert.equal(
+      await runCli([
+        "init",
+        "--preset",
+        "minimal",
+        "--wiki-dir",
+        "..foo",
+        "--harnesses",
+        "none",
+        "--cwd",
+        projectDir,
+        "--yes",
+      ]),
+      0,
+    );
+    assert.equal(await runCli(["compile", "--check", "--cwd", projectDir]), 0);
+    await access(join(projectDir, "..foo/index.md"));
+
+    // User-created symlinks (e.g. `ln -s ~/shared-wiki wiki`) work freely.
+    await symlink(sharedWikiDir, join(projectDir, "wiki"));
+    assert.equal(
+      await runCli([
+        "init",
+        "--preset",
+        "minimal",
+        "--wiki-dir",
+        "wiki",
+        "--harnesses",
+        "none",
+        "--cwd",
+        projectDir,
+        "--yes",
+      ]),
+      0,
+    );
+    assert.equal(await runCli(["compile", "--check", "--cwd", projectDir]), 0);
+    await access(join(sharedWikiDir, "index.md"));
+  });
+});
+
+test("subprocess CLI handles --help, --version, list, unknown flags, missing flag values, --check compile, and --json", async () => {
+  const pkg = JSON.parse(await readFile(join(REPO_ROOT, "package.json"), "utf8")) as {
+    version: string;
+  };
+
+  for (const helpFlag of ["--help", "-h"]) {
+    const res = runCliSubprocess([helpFlag]);
+    assert.equal(res.status, 0);
+    assert.match(res.stdout, /-h, --help/);
+    assert.match(res.stdout, /-v, --version/);
+    assert.match(res.stdout, /--cwd <path>/);
+    assert.match(res.stdout, /--wiki-dir <path>/);
+    assert.match(res.stdout, /Sync options:/);
+    assert.match(res.stdout, /--harnesses/);
+  }
+
+  for (const verFlag of ["--version", "-v"]) {
+    const res = runCliSubprocess([verFlag]);
+    assert.equal(res.status, 0);
+    assert.equal(res.stdout.trim(), pkg.version);
+  }
+
+  const listRes = runCliSubprocess(["list"]);
+  assert.equal(listRes.status, 0);
+  assert.match(listRes.stdout, /minimal/);
+  assert.match(listRes.stdout, /engineering/);
+  assert.match(listRes.stdout, /research/);
+  assert.match(listRes.stdout, /full/);
+  assert.match(listRes.stdout, /claude/);
+  assert.match(listRes.stdout, /antigravity/);
+  assert.match(listRes.stdout, /omp/);
+
+  await withTempDir(async (dir) => {
+    const init = runCliSubprocess([
+      "init",
+      "--preset",
+      "minimal",
+      "--harnesses",
+      "none",
+      "--cwd",
+      dir,
+      "--yes",
+    ]);
+    assert.equal(init.status, 0, `stderr=${init.stderr}`);
+
+    // Make wiki dirty by adding a new uncompiled node.
+    await writeFile(
+      join(dir, "wiki/note.md"),
+      '---\ntitle: "Fresh Note"\ndescription: "Needs compile"\n---\nHello.\n',
+      "utf8",
+    );
+    const indexBefore = await readFile(join(dir, "wiki/index.md"), "utf8");
+
+    // Unknown flag `compile --dry-run` exits 1 and does NOT modify wiki/index.md.
+    const dryRun = runCliSubprocess(["compile", "--dry-run", "--cwd", dir]);
+    assert.equal(dryRun.status, 1);
+    assert.match(dryRun.stderr, /Unknown flag "--dry-run"/);
+    assert.equal(await readFile(join(dir, "wiki/index.md"), "utf8"), indexBefore);
+
+    // Value flag missing its value (`init --harnesses --yes`) exits 1 cleanly.
+    const missingVal = runCliSubprocess(["init", "--harnesses", "--yes", "--cwd", dir]);
+    assert.equal(missingVal.status, 1);
+    assert.match(missingVal.stderr, /Flag "--harnesses" requires a value/);
+
+    // Unsupported flag on a command (`list --check`) exits 1.
+    const badCmdFlag = runCliSubprocess(["list", "--check"]);
+    assert.equal(badCmdFlag.status, 1);
+    assert.match(badCmdFlag.stderr, /not supported by "list"/);
+
+    // Leading boolean flag `--check compile` works identically to `compile --check`.
+    const leadingDirty = runCliSubprocess(["--check", "compile", "--cwd", dir]);
+    assert.equal(leadingDirty.status, 1);
+    assert.match(leadingDirty.stdout, /1 writes/);
+
+    // `compile --check --json` emits structured JSON and exits 1 while dirty.
+    const jsonDirty = runCliSubprocess(["compile", "--check", "--json", "--cwd", dir]);
+    assert.equal(jsonDirty.status, 1);
+    const dirtyObj = JSON.parse(jsonDirty.stdout) as {
+      wikiDir: string;
+      applied: boolean;
+      writes: Array<{ path: string }>;
+    };
+    assert.equal(dirtyObj.wikiDir, "wiki");
+    assert.equal(dirtyObj.applied, false);
+    assert.ok(dirtyObj.writes.some((w) => w.path === "index.md"));
+
+    // Compile, then both `--check compile` and `compile --check --json` exit 0.
+    const compiled = runCliSubprocess(["compile", "--cwd", dir]);
+    assert.equal(compiled.status, 0);
+
+    const leadingClean = runCliSubprocess(["--check", "compile", "--cwd", dir]);
+    assert.equal(leadingClean.status, 0);
+
+    const jsonClean = runCliSubprocess(["compile", "--check", "--json", "--cwd", dir]);
+    assert.equal(jsonClean.status, 0);
+    const cleanObj = JSON.parse(jsonClean.stdout) as {
+      applied: boolean;
+      activeNodes: number;
+      writes: unknown[];
+      moves: unknown[];
+      diagnostics: unknown[];
+    };
+    assert.equal(cleanObj.applied, false);
+    assert.equal(cleanObj.activeNodes, 1);
+    assert.equal(cleanObj.writes.length, 0);
+    assert.equal(cleanObj.moves.length, 0);
+    assert.equal(cleanObj.diagnostics.length, 0);
+  });
+});
+
+test("subprocess CLI handles init --cwd ., custom --wiki-dir docs/wiki, Cursor rule conciseness, .gitignore, and preset reconciliation", async () => {
+  await withTempDir(async (workspace) => {
+    const namedDir = join(workspace, "apollo-service");
+    await mkdir(namedDir, { recursive: true });
+
+    // `init --cwd .` resolves `.` before defaultProjectTitle() -> `"apollo-service Wiki"`, never `". Wiki"`.
+    const initDot = runCliSubprocess(
+      ["init", "--preset", "minimal", "--harnesses", "none", "--cwd", ".", "--yes"],
+      { cwd: namedDir },
+    );
+    assert.equal(initDot.status, 0, `stderr=${initDot.stderr}`);
+    const dotIndex = await readFile(join(namedDir, "wiki/index.md"), "utf8");
+    assert.match(dotIndex, /title: "apollo-service Wiki"/);
+    assert.doesNotMatch(dotIndex, /title: "\. Wiki"/);
+
+    // Do NOT create `.gitignore` when the repository does not already have one.
+    await assert.rejects(() => access(join(namedDir, ".gitignore")));
+
+    // Custom `--wiki-dir docs/wiki` with existing `.gitignore` + all harnesses.
+    const customDir = join(workspace, "custom-wiki-project");
+    await mkdir(customDir, { recursive: true });
+    await writeFile(join(customDir, ".gitignore"), "node_modules/\n", "utf8");
+
+    const initCustom = runCliSubprocess([
+      "init",
+      "--preset",
+      "minimal",
+      "--wiki-dir",
+      "docs/wiki",
+      "--harnesses",
+      "all",
+      "--cwd",
+      customDir,
+      "--yes",
+    ]);
+    assert.equal(initCustom.status, 0, `stderr=${initCustom.stderr}`);
+
+    // Existing `.gitignore` receives `**/.compile.lock` exactly once.
+    const gitignoreAfterInit = await readFile(join(customDir, ".gitignore"), "utf8");
+    assert.equal(gitignoreAfterInit, "node_modules/\n**/.compile.lock\n");
+
+    // Adapters & skills reference `docs/wiki`.
+    await access(join(customDir, "docs/wiki/index.md"));
+    const agentsMd = await readFile(join(customDir, "AGENTS.md"), "utf8");
+    assert.match(agentsMd, /docs\/wiki\/index\.md/);
+    const skillMd = await readFile(join(customDir, ".agents/skills/omniwiki/SKILL.md"), "utf8");
+    assert.match(skillMd, /docs\/wiki\//);
+
+    // Cursor `.cursor/rules/omniwiki.mdc` is concise (uses buildAgentsSnippetBody, no HTML markers, no full rules duplication).
+    const cursorRule = await readFile(join(customDir, ".cursor/rules/omniwiki.mdc"), "utf8");
+    assert.match(cursorRule, /alwaysApply: true/);
+    assert.ok(cursorRule.includes(buildAgentsSnippetBody("docs/wiki")));
+    assert.doesNotMatch(cursorRule, /<!-- omniwiki:start -->/);
+    assert.doesNotMatch(cursorRule, /# OmniWiki: Context-Driven Work/);
+    assert.doesNotMatch(cursorRule, /Active collaboration \(no nagging\)/);
+    assert.ok(
+      cursorRule.length < buildWikiOperatingRules("docs/wiki").length,
+      `Expected concise Cursor rule (< operating rules ${buildWikiOperatingRules("docs/wiki").length}), got ${cursorRule.length}`,
+    );
+    assert.ok(cursorRule.length < 1200, `Expected Cursor rule < 1200 chars, got ${cursorRule.length}`);
+
+    // `compile --check` succeeds on custom `--wiki-dir`.
+    const checkCustom = runCliSubprocess(["compile", "--check", "--cwd", customDir]);
+    assert.equal(checkCustom.status, 0, `stderr=${checkCustom.stderr}`);
+
+    // `add` updates `.omniwiki.json` `preset` from `"minimal"` to `"custom"` and keeps `.gitignore` deduplicated.
+    const addRes = runCliSubprocess(["add", "decisions", "--cwd", customDir]);
+    assert.equal(addRes.status, 0, `stderr=${addRes.stderr}`);
+    const configAfterAdd = JSON.parse(
+      await readFile(join(customDir, ".omniwiki.json"), "utf8"),
+    ) as { wikiDir: string; preset?: string; modules: string[] };
+    assert.equal(configAfterAdd.wikiDir, "docs/wiki");
+    assert.equal(configAfterAdd.preset, "custom");
+    assert.deepEqual(configAfterAdd.modules, ["decisions"]);
+    assert.equal(await readFile(join(customDir, ".gitignore"), "utf8"), "node_modules/\n**/.compile.lock\n");
+  });
+});
+
+test("subprocess CLI scopes CLAUDE_PROJECT_DIR strictly to --format claude", async () => {
+  await withTempDir(async (workspace) => {
+    const projA = join(workspace, "proj-a");
+    const projB = join(workspace, "proj-b");
+    await mkdir(projA, { recursive: true });
+    await mkdir(projB, { recursive: true });
+
+    for (const [dir, marker] of [
+      [projA, "ALPHA_PROJECT_MARKER"],
+      [projB, "BETA_PROJECT_MARKER"],
+    ] as const) {
+      assert.equal(
+        await runCli(["init", "--preset", "minimal", "--harnesses", "none", "--cwd", dir, "--yes"]),
+        0,
+      );
+      assert.equal(await runCli(["add", "decisions", "--cwd", dir]), 0);
+      await writeFile(
+        join(dir, "wiki/decisions/marker.md"),
+        [
+          "---",
+          'okf_version: "0.2"',
+          `title: "${marker}"`,
+          `description: "Marker for ${marker}."`,
+          "status: active",
+          "pinned: true",
+          "generated:",
+          "  by: user",
+          "sources:",
+          "  - path: package.json",
+          "---",
+          `Body for ${marker}.`,
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      assert.equal(await runCli(["compile", "--cwd", dir]), 0);
+    }
+
+    const envWithClaudeDir: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAUDE_PROJECT_DIR: projB,
+    };
+
+    // `--format claude` honors CLAUDE_PROJECT_DIR (projB).
+    const claudeRes = runCliSubprocess(["context", "--format", "claude", "--no-compile"], {
+      cwd: projA,
+      env: envWithClaudeDir,
+    });
+    assert.equal(claudeRes.status, 0, `stderr=${claudeRes.stderr}`);
+    assert.match(claudeRes.stdout, /BETA_PROJECT_MARKER/);
+    assert.doesNotMatch(claudeRes.stdout, /ALPHA_PROJECT_MARKER/);
+
+    // All non-claude formats ignore CLAUDE_PROJECT_DIR and use cwd (projA).
+    for (const fmt of ["codex", "cursor", "antigravity", "plain"] as const) {
+      const res = runCliSubprocess(["context", "--format", fmt, "--no-compile"], {
+        cwd: projA,
+        env: envWithClaudeDir,
+      });
+      assert.equal(res.status, 0, `format=${fmt} stderr=${res.stderr}`);
+      assert.match(res.stdout, /ALPHA_PROJECT_MARKER/, `format=${fmt} should read projA`);
+      assert.doesNotMatch(res.stdout, /BETA_PROJECT_MARKER/, `format=${fmt} must ignore CLAUDE_PROJECT_DIR`);
+    }
+  });
+});
+
+async function snapshotDirTree(rootDir: string, prefix = ""): Promise<Record<string, string>> {
+  const entries = await readdir(rootDir, { withFileTypes: true });
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  const out: Record<string, string> = {};
+  for (const entry of entries) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const full = join(rootDir, entry.name);
+    if (entry.isDirectory()) {
+      out[rel] = "<dir>";
+      Object.assign(out, await snapshotDirTree(full, rel));
+    } else if (entry.isFile()) {
+      out[rel] = await readFile(full, "utf8");
+    } else if (entry.isSymbolicLink()) {
+      out[rel] = "<symlink>";
+    }
+  }
+  return out;
+}
+
+test("canonical root skills exist with zero template tokens, match buildCanonicalSkills(\"wiki\") byte-for-byte, and rewrite custom --wiki-dir", async () => {
+  const skillNames = ["omniwiki", "omniwiki-work"] as const;
+  const diskSkills = new Map<string, string>();
+
+  for (const name of skillNames) {
+    const skillPath = join(REPO_ROOT, "skills", name, "SKILL.md");
+    const raw = await readFile(skillPath, "utf8");
+    assert.ok(raw.length > 0, `Expected non-empty ${skillPath}`);
+    assert.match(raw, new RegExp(`^---\\nname: ${name}\\n`));
+    assert.doesNotMatch(raw, /\{\{[^}]*\}\}/, `Raw template token found in ${skillPath}`);
+    assert.match(raw, /wiki\//, `Expected natural wiki/ paths in ${skillPath}`);
+    diskSkills.set(name, raw);
+  }
+
+  // Default wikiDir ("wiki") matches root skills/<name>/SKILL.md byte-for-byte.
+  const defaultBuilt = buildCanonicalSkills("wiki");
+  assert.deepEqual(
+    defaultBuilt.map((s) => s.name),
+    [...skillNames],
+  );
+  for (const skill of defaultBuilt) {
+    assert.equal(
+      skill.content,
+      diskSkills.get(skill.name),
+      `buildCanonicalSkills("wiki") for ${skill.name} must match root skills/${skill.name}/SKILL.md byte-for-byte`,
+    );
+  }
+
+  // Custom wikiDir ("docs/wiki" and trailing-slash "docs/wiki/") rewrites wiki/ -> docs/wiki/ cleanly.
+  const customBuilt = buildCanonicalSkills("docs/wiki");
+  const customBuiltSlash = buildCanonicalSkills("docs/wiki/");
+  assert.deepEqual(customBuiltSlash, customBuilt);
+
+  for (const skill of customBuilt) {
+    assert.match(skill.content, /docs\/wiki\//, `Expected docs/wiki/ in rewritten ${skill.name}`);
+    assert.doesNotMatch(skill.content, /\{\{[^}]*\}\}/, `Template token found in rewritten ${skill.name}`);
+    assert.doesNotMatch(skill.content, /`wiki\//, `Unrewritten \`wiki/ found in ${skill.name}`);
+    assert.doesNotMatch(skill.content, /\(wiki\/\)/, `Unrewritten (wiki/) found in ${skill.name}`);
+    assert.notEqual(skill.content, diskSkills.get(skill.name));
+  }
+
+  // End-to-end init with `--wiki-dir docs/wiki` projects exact rewritten skills to .agents/ and .claude/.
+  await withTempDir(async (dir) => {
+    const initRes = runCliSubprocess([
+      "init",
+      "--preset",
+      "minimal",
+      "--wiki-dir",
+      "docs/wiki",
+      "--harnesses",
+      "all",
+      "--cwd",
+      dir,
+      "--yes",
+    ]);
+    assert.equal(initRes.status, 0, `stderr=${initRes.stderr}`);
+
+    for (const skill of customBuilt) {
+      const agentsCopy = await readFile(join(dir, ".agents/skills", skill.name, "SKILL.md"), "utf8");
+      const claudeCopy = await readFile(join(dir, ".claude/skills", skill.name, "SKILL.md"), "utf8");
+      assert.equal(agentsCopy, skill.content);
+      assert.equal(claudeCopy, skill.content);
+    }
+  });
+});
+
+test("omniwiki doctor and doctor --json diagnose healthy repos, missing adapters, stale wikis, malformed config, and stay strictly read-only", async () => {
+  await withTempDir(async (workspace) => {
+    const projectDir = join(workspace, "healthy-project");
+    const emptyBinDir = join(workspace, "empty-bin");
+    await mkdir(projectDir, { recursive: true });
+    await mkdir(emptyBinDir, { recursive: true });
+    const isolatedPathEnv: NodeJS.ProcessEnv = { ...process.env, PATH: emptyBinDir };
+    delete isolatedPathEnv.CLAUDE_PROJECT_DIR;
+
+    assert.equal(
+      await runCli([
+        "init",
+        "--preset",
+        "minimal",
+        "--harnesses",
+        "all",
+        "--cwd",
+        projectDir,
+        "--yes",
+      ]),
+      0,
+    );
+
+    // Before installing a project-local binary (and with restricted PATH), CLI check reports "warn" and exits 1.
+    const noCliSub = runCliSubprocess(["doctor", "--json", "--cwd", projectDir], {
+      env: isolatedPathEnv,
+    });
+    assert.equal(noCliSub.status, 1, `stderr=${noCliSub.stderr}\nstdout=${noCliSub.stdout}`);
+    const noCliReport = JSON.parse(noCliSub.stdout) as DoctorReport;
+    assert.equal(noCliReport.ok, false);
+    assert.equal(noCliReport.checks.find((c) => c.id === "cli")?.status, "warn");
+
+    // Provide project-local CLI package binary so doctor resolves `cli` deterministically regardless of global PATH.
+    await mkdir(join(projectDir, "node_modules/omniwiki/bin"), { recursive: true });
+    await writeFile(
+      join(projectDir, "node_modules/omniwiki/bin/omniwiki.js"),
+      "#!/usr/bin/env node\n",
+      "utf8",
+    );
+
+    // 1. Healthy initialized repo: API + subprocess text + subprocess --json all return exit 0 with 4 "ok" checks.
+    const healthyApi = await runDoctor(projectDir);
+    assert.equal(healthyApi.ok, true);
+    assert.equal(healthyApi.root, resolve(projectDir));
+    assert.equal(healthyApi.wikiDir, "wiki");
+    assert.deepEqual(
+      healthyApi.checks.map((c) => c.id),
+      ["config", "wiki", "adapters", "cli"],
+    );
+    for (const check of healthyApi.checks) {
+      assert.equal(check.status, "ok", `Expected check ${check.id} to be ok, got ${JSON.stringify(check)}`);
+    }
+
+    const healthyText = runCliSubprocess(["doctor", "--cwd", projectDir], { env: isolatedPathEnv });
+    assert.equal(healthyText.status, 0, `stderr=${healthyText.stderr}\nstdout=${healthyText.stdout}`);
+    assert.match(healthyText.stdout, /✓ \[config\]/);
+    assert.match(healthyText.stdout, /✓ \[wiki\]/);
+    assert.match(healthyText.stdout, /✓ \[adapters\]/);
+    assert.match(healthyText.stdout, /✓ \[cli\]/);
+
+    const healthyJson = runCliSubprocess(["doctor", "--json", "--cwd", projectDir], {
+      env: isolatedPathEnv,
+    });
+    assert.equal(healthyJson.status, 0, `stderr=${healthyJson.stderr}\nstdout=${healthyJson.stdout}`);
+    const healthyParsed = JSON.parse(healthyJson.stdout) as DoctorReport;
+    assert.equal(healthyParsed.ok, true);
+    assert.equal(healthyParsed.checks.length, 4);
+    assert.ok(healthyParsed.checks.every((c) => c.status === "ok"));
+
+    // 2. Missing adapter file (deleted .cursor/rules/omniwiki.mdc) triggers "warn" and exit 1.
+    await rm(join(projectDir, ".cursor/rules/omniwiki.mdc"));
+
+    const missingAdapterApi = await runDoctor(projectDir);
+    assert.equal(missingAdapterApi.ok, false);
+    const missingAdapterCheck = missingAdapterApi.checks.find((c) => c.id === "adapters");
+    assert.equal(missingAdapterCheck?.status, "warn");
+    assert.match(missingAdapterCheck?.message ?? "", /omniwiki sync/);
+    assert.ok(
+      missingAdapterCheck?.details?.some((d) => d.includes(".cursor/rules/omniwiki.mdc")),
+      `Expected missing .cursor/rules/omniwiki.mdc in details: ${JSON.stringify(missingAdapterCheck)}`,
+    );
+
+    const missingAdapterText = runCliSubprocess(["doctor", "--cwd", projectDir], {
+      env: isolatedPathEnv,
+    });
+    assert.equal(missingAdapterText.status, 1);
+    assert.match(missingAdapterText.stdout, /! \[adapters\]/);
+    assert.match(missingAdapterText.stdout, /\.cursor\/rules\/omniwiki\.mdc/);
+
+    const missingAdapterSub = runCliSubprocess(["doctor", "--json", "--cwd", projectDir], {
+      env: isolatedPathEnv,
+    });
+    assert.equal(missingAdapterSub.status, 1);
+    const missingAdapterJson = JSON.parse(missingAdapterSub.stdout) as DoctorReport;
+    assert.equal(missingAdapterJson.ok, false);
+    assert.equal(missingAdapterJson.checks.find((c) => c.id === "adapters")?.status, "warn");
+
+    // Restore adapter cleanly with sync.
+    assert.equal(await runCli(["sync", "--cwd", projectDir]), 0);
+    assert.equal((await runDoctor(projectDir)).ok, true);
+
+    // 3. Uncompiled wiki write (stale wiki/index.md) triggers "warn" + exit 1 AND doctor is strictly read-only.
+    await writeFile(
+      join(projectDir, "wiki/stale-note.md"),
+      '---\ntitle: "Stale Note"\ndescription: "Triggers pending index write"\n---\nBody.\n',
+      "utf8",
+    );
+    const beforeStaleSnapshot = await snapshotDirTree(projectDir);
+
+    const staleApi = await runDoctor(projectDir);
+    assert.equal(staleApi.ok, false);
+    const staleWikiCheck = staleApi.checks.find((c) => c.id === "wiki");
+    assert.equal(staleWikiCheck?.status, "warn");
+    assert.match(staleWikiCheck?.message ?? "", /omniwiki compile/);
+    assert.ok(
+      staleWikiCheck?.details?.some((d) => d.includes("index.md")),
+      `Expected pending index.md write in details: ${JSON.stringify(staleWikiCheck)}`,
+    );
+
+    const staleText = runCliSubprocess(["doctor", "--cwd", projectDir], { env: isolatedPathEnv });
+    assert.equal(staleText.status, 1);
+    assert.match(staleText.stdout, /! \[wiki\]/);
+    assert.match(staleText.stdout, /omniwiki compile/);
+
+    const staleJson = runCliSubprocess(["doctor", "--json", "--cwd", projectDir], {
+      env: isolatedPathEnv,
+    });
+    assert.equal(staleJson.status, 1);
+    const staleParsed = JSON.parse(staleJson.stdout) as DoctorReport;
+    assert.equal(staleParsed.ok, false);
+    assert.equal(staleParsed.checks.find((c) => c.id === "wiki")?.status, "warn");
+
+    // Strictly read-only: zero files created (not even .compile.lock), deleted, or modified.
+    const afterStaleSnapshot = await snapshotDirTree(projectDir);
+    assert.deepEqual(afterStaleSnapshot, beforeStaleSnapshot);
+
+    // 4. Malformed .omniwiki.json triggers "error" and exit 1 while remaining strictly read-only.
+    await writeFile(join(projectDir, ".omniwiki.json"), "{ invalid json", "utf8");
+    const beforeMalformedSnapshot = await snapshotDirTree(projectDir);
+
+    const malformedApi = await runDoctor(projectDir);
+    assert.equal(malformedApi.ok, false);
+    const malformedConfigCheck = malformedApi.checks.find((c) => c.id === "config");
+    assert.equal(malformedConfigCheck?.status, "error");
+    assert.match(malformedConfigCheck?.message ?? "", /Malformed \.omniwiki\.json/);
+
+    const malformedText = runCliSubprocess(["doctor", "--cwd", projectDir], { env: isolatedPathEnv });
+    assert.equal(malformedText.status, 1);
+    assert.match(malformedText.stdout, /✗ \[config\]/);
+
+    const malformedJson = runCliSubprocess(["doctor", "--json", "--cwd", projectDir], {
+      env: isolatedPathEnv,
+    });
+    assert.equal(malformedJson.status, 1);
+    const malformedParsed = JSON.parse(malformedJson.stdout) as DoctorReport;
+    assert.equal(malformedParsed.ok, false);
+    assert.equal(malformedParsed.checks.find((c) => c.id === "config")?.status, "error");
+
+    const afterMalformedSnapshot = await snapshotDirTree(projectDir);
+    assert.deepEqual(afterMalformedSnapshot, beforeMalformedSnapshot);
+  });
+});
