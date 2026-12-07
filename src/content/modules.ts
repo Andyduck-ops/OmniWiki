@@ -141,7 +141,7 @@ sources:
 | **Control Account ID** | \`<T1>\` |
 | **Swimlane** | \`<L1>\` |
 | **Verification Mode** | \`<Confirmatory / Pre-specified Re-analysis / Engineering>\` |
-| **Status** | \`<Ready / Pending-Pilot / In-Progress / Blocked / Accepted>\` |
+| **Status** | \`<Decision-Pending / Pending-Pilot / Ready / In-Progress / Blocked / Accepted / Descoped>\` |
 | **Depends On / Parallel / Blocks** | \`Depends: <WP/DEC> · Parallel: <L2> · Blocks: <G2>\` |
 | **Anchor** | \`<repo path, commit/tag, or prereg URL>\` |
 | **Resource Ledger (Tagged)** | \`<[Measured / Pending-Pilot / Rough] compute · cash · time + formula>\` |
@@ -447,7 +447,7 @@ sources:
 - **Baseline / Control vs Treatment**: <Exact commit/revision, model/config, shared inputs.>
 - **Primary Metric & Evaluator**: <Substantive behavioral metric, not formatting proxy.>
 - **Pilot Calibration & Budget**: \`<[Measured / Pending-Pilot / Rough]>\` unit cost, trial count, and stop cutoff.
-- **Exclusion Rules**: <Infra retries vs genuine failures preserved in denominator.>
+- **Exclusion Rules**: <Infrastructure retries (capped) vs genuine failures preserved in denominator.>
 
 ## Measured Results
 
@@ -470,7 +470,7 @@ sources:
     title: "Active Tasks & Handoffs",
     summary: "Bounded working briefs and verification handoffs (archived to .inactive/ when done)",
     description:
-      "Active bounded work briefs and verification handoffs; once a task finishes, distill durable lessons into domain folders and set status: archived so OmniWiki moves it to .inactive/.",
+      "Active bounded work briefs and verification handoffs; multi-workstream schedules go to ../timeline/, and once a task finishes, distill durable lessons into domain folders and set status: archived so OmniWiki moves it to .inactive/.",
     tags: ["tasks", "handoff"],
     templates: {
       "_template.md": `---
@@ -524,13 +524,13 @@ export const WIKI_PRESETS: readonly WikiPresetSpec[] = [
   {
     id: "research",
     label: "Research & Big Project Sprint",
-    summary: "Long-horizon research/delivery: parallel timeline (PLAN_TEMPLATE), reports, experiments, decisions, knowhow.",
+    summary: "Long-horizon research and delivery: parallel timeline (SCHEDULE.md + work cards), reports, experiments, decisions, and knowhow.",
     modules: ["timeline", "reports", "experiments", "decisions", "knowhow"],
   },
   {
     id: "full",
     label: "Full Suite",
-    summary: "All 8 modules: timeline, reports, specs, decisions, architecture, knowhow, experiments, tasks.",
+    summary: "All 8 modules: timeline, reports, specs, decisions, architecture, knowhow, experiments, and tasks.",
     modules: ["timeline", "reports", "specs", "decisions", "architecture", "knowhow", "experiments", "tasks"],
   },
 ];

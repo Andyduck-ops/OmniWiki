@@ -17,24 +17,25 @@ The compiler recognizes only four mechanical conventions: `index.md` (auto-compi
 
 ## Quantitative Partitioning Rules
 
-1. **Capacity threshold**:
+1. **Capacity thresholds & Working Set budgets**:
    - **≤ 12 active nodes** with no explicit scaffold folders: keep flat at `wiki/` root; do not invent 1-file folders.
    - **> 15 direct nodes in a folder**: split into **2 to 5** domain folders so each holds **2 to 15** items.
+   - **Compiled budgets**: session-start Working Set stays **≤ 7,200 chars (≤ 7.2 KB)** (`2,000` Wiki Brief, `700` / 20 lines `_recent.md`, `4,400` Root Index); active nodes **> 10 KB** get an auto-compiled line-range section outline.
 2. **Two-way exclusive `description` on every `<dir>/index.md`**:
    - State BOTH (a) what concrete topics belong here AND (b) where look-alike / adjacent topics go instead. Never use vague buckets like `misc/`, `notes/`, or `other/`.
 3. **Surface fact exclusion & promotion gate**:
    - Store only derived knowledge: (1) decisions + why, (2) cross-source synthesis & contradictions, (3) negative knowledge / pitfalls, (4) active schedules/reports/specs.
    - Never transcribe raw code, tables, or logs that workspace files already hold; point to them in `sources:` (`path#L10-L40`).
    - Do not set `pinned: true` from a single unverified observation; promotion to Wiki Brief requires `generated.by: user`, `verified`, or `≥ 2` independent `sources`.
-   - Retire outdated nodes with `supersedes: [<old-slug>]` on the replacement or `status: deprecated|archived`; never leave contradictory active rules.
+   - Retire outdated nodes with `supersedes: [<old-slug>]` on the replacement or `status: deprecated|superseded|archived`; never leave contradictory active rules.
 
 ## Workflow
 
 1. **Inspect silently first**: read `wiki/index.md`, relevant `<dir>/index.md`, and any `_template.md` before asking or writing.
 2. **Route or draft up front**:
    - For execution requests, hand off directly into `omniwiki-work` with the relevant `wiki/<dir>/` nodes already identified.
-   - For reorganization, draft the folder split, two-way `description`s, and node moves up front; only raise a choice if placement is genuinely ambiguous.
+   - For reorganization, draft the folder split, two-way `description` fields, and node moves up front; only raise a choice if placement is genuinely ambiguous.
 3. **Write cleanly & compile**:
-   - Follow the target folder's `_template.md` (omit sections that add no signal; never fill `N/A` filler).
+   - Follow the target folder's `_template.md` (omit optional sections that add no signal instead of padding with filler).
    - Give every node YAML frontmatter with `title`, one-line routing `description`, `type`, `status: active`, and `sources`.
-   - Run `omniwiki compile` immediately after edits and fix any reported diagnostics (`invalid_frontmatter`, `missing_description`, `dangling_supersedes`, `pin_rejected`).
+   - Run `omniwiki compile` immediately after edits and fix any reported diagnostics (e.g., `invalid_frontmatter`, `missing_description`, `dangling_link`, `dangling_supersedes`, `pin_rejected`).

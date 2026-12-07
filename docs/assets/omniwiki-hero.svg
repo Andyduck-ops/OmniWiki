@@ -1,0 +1,378 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 460" width="1280" height="460" role="img" aria-labelledby="title desc">
+  <title id="title">OmniWiki — Context-Driven Work</title>
+  <desc id="desc">Architecture diagram showing human-scaffolded Markdown folders in wiki/ compiled with zero LLM tokens by omniwiki compile into a fractal index tree and Working Set shared by humans and five AI harnesses, with dashed sources ground-truth lookup back to wiki/.</desc>
+
+  <defs>
+    <!-- Font & reusable style classes -->
+    <style>
+      .sans { font-family: system-ui, -apple-system, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace; }
+    </style>
+
+    <!-- Outer card clip -->
+    <clipPath id="cardClip">
+      <rect x="1" y="1" width="1278" height="458" rx="18" />
+    </clipPath>
+
+    <!-- Center prism clip -->
+    <clipPath id="prismClip">
+      <rect x="460" y="114" width="360" height="276" rx="16" />
+    </clipPath>
+
+    <!-- Subtle architectural dot grid -->
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1" fill="#CBD5E1" fill-opacity="0.55" />
+    </pattern>
+
+    <!-- Subtle top ambient glow on light canvas -->
+    <radialGradient id="canvasGlow" cx="50%" cy="0%" r="65%" fx="50%" fy="0%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.06" />
+      <stop offset="55%" stop-color="#38BDF8" stop-opacity="0.025" />
+      <stop offset="100%" stop-color="#F8FAFC" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Brand mark gradient -->
+    <linearGradient id="brandBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A" />
+      <stop offset="100%" stop-color="#1E1B4B" />
+    </linearGradient>
+
+    <!-- Prism dark card surface gradient -->
+    <linearGradient id="prismBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A" />
+      <stop offset="55%" stop-color="#111C35" />
+      <stop offset="100%" stop-color="#171E38" />
+    </linearGradient>
+
+    <!-- Prism top-center internal ambient glow -->
+    <radialGradient id="prismGlow" cx="50%" cy="0%" r="75%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.16" />
+      <stop offset="45%" stop-color="#818CF8" stop-opacity="0.09" />
+      <stop offset="100%" stop-color="#0F172A" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Prism accent border gradient -->
+    <linearGradient id="prismBorder" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.72" />
+      <stop offset="50%" stop-color="#818CF8" stop-opacity="0.55" />
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.35" />
+    </linearGradient>
+
+    <!-- Prism top highlight hairline -->
+    <linearGradient id="prismHighlight" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0" />
+      <stop offset="30%" stop-color="#38BDF8" stop-opacity="0.95" />
+      <stop offset="70%" stop-color="#818CF8" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0" />
+    </linearGradient>
+
+    <!-- Subtle light card shadow -->
+    <filter id="cardShadow" x="-6%" y="-6%" width="112%" height="118%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="4" />
+      <feOffset dx="0" dy="2" result="offsetblur" />
+      <feColorMatrix type="matrix" values="0 0 0 0 0.059  0 0 0 0 0.090  0 0 0 0 0.165  0 0 0 0.055 0" />
+      <feMerge>
+        <feMergeNode />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+
+    <!-- Elevated dark prism shadow -->
+    <filter id="prismShadow" x="-10%" y="-8%" width="120%" height="124%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="10" />
+      <feOffset dx="0" dy="8" result="offsetblur" />
+      <feColorMatrix type="matrix" values="0 0 0 0 0.059  0 0 0 0 0.090  0 0 0 0 0.165  0 0 0 0.22 0" />
+      <feMerge>
+        <feMergeNode />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+
+    <!-- Arrowhead marker for primary flow -->
+    <marker id="arrowSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="#94A3B8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+    </marker>
+
+    <!-- Arrowhead marker for ground-truth return loop -->
+    <marker id="arrowReturn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="#6366F1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+    </marker>
+  </defs>
+
+  <!-- Outer rounded surface (crisp on both GitHub Light and Dark themes) -->
+  <g clip-path="url(#cardClip)">
+    <rect x="1" y="1" width="1278" height="458" rx="18" fill="#F8FAFC" />
+    <rect x="1" y="1" width="1278" height="458" rx="18" fill="url(#dotGrid)" />
+    <rect x="1" y="1" width="1278" height="458" rx="18" fill="url(#canvasGlow)" />
+  </g>
+  <rect x="1" y="1" width="1278" height="458" rx="18" fill="none" stroke="#E2E8F0" stroke-width="1.5" />
+
+  <!-- ===================================================================== -->
+  <!-- HEADER STRIP                                                          -->
+  <!-- ===================================================================== -->
+  <g id="header">
+    <!-- Minimalist geometric fractal-node brand icon -->
+    <rect x="44" y="30" width="42" height="42" rx="11" fill="url(#brandBg)" />
+    <rect x="44.75" y="30.75" width="40.5" height="40.5" rx="10.25" fill="none" stroke="#38BDF8" stroke-opacity="0.35" stroke-width="1" />
+    <!-- Fractal tree glyph inside mark -->
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 65 41 L 65 51 M 65 51 L 56 59 M 65 51 L 74 59" stroke="#818CF8" stroke-width="1.7" />
+      <circle cx="65" cy="41" r="3" fill="#38BDF8" stroke="none" />
+      <circle cx="65" cy="51" r="2.2" fill="#E0E7FF" stroke="none" />
+      <circle cx="56" cy="60.5" r="2.6" fill="#A5B4FC" stroke="none" />
+      <circle cx="74" cy="60.5" r="2.6" fill="#34D399" stroke="none" />
+    </g>
+
+    <!-- Brand Title -->
+    <text x="98" y="51" class="sans" font-size="25" font-weight="800" fill="#0F172A" letter-spacing="-0.03em">OmniWiki</text>
+
+    <!-- Subtle indigo accent badge -->
+    <rect x="228" y="30" width="154" height="24" rx="12" fill="#EEF2FF" stroke="#C7D2FE" stroke-width="1" />
+    <circle cx="242" cy="42" r="3" fill="#6366F1" />
+    <text x="252" y="46" class="sans" font-size="11.5" font-weight="600" fill="#4338CA">Context-Driven Work</text>
+
+    <!-- Subtitle -->
+    <text x="98" y="72" class="sans" font-size="13" font-weight="500" fill="#475569">Scaffolded · Zero-Token Compiled · Shared by Humans &amp; AI</text>
+
+    <!-- Right-aligned quiet architectural flow pill -->
+    <rect x="976" y="37" width="260" height="28" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1" />
+    <circle cx="994" cy="51" r="3.2" fill="#6366F1" />
+    <text x="1003" y="55" class="sans" font-size="11.5" font-weight="600" fill="#334155">Scaffold</text>
+    <text x="1062" y="55" text-anchor="middle" class="sans" font-size="11.5" fill="#94A3B8">→</text>
+    <circle cx="1079" cy="51" r="3.2" fill="#0EA5E9" />
+    <text x="1088" y="55" class="sans" font-size="11.5" font-weight="600" fill="#334155">Compile</text>
+    <text x="1149" y="55" text-anchor="middle" class="sans" font-size="11.5" fill="#94A3B8">→</text>
+    <circle cx="1166" cy="51" r="3.2" fill="#10B981" />
+    <text x="1175" y="55" class="sans" font-size="11.5" font-weight="600" fill="#334155">Share</text>
+
+    <!-- Subtle editorial hairline rule -->
+    <line x1="44" y1="92" x2="1236" y2="92" stroke="#E2E8F0" stroke-width="1" />
+  </g>
+
+  <!-- ===================================================================== -->
+  <!-- CONNECTOR ARROWS (drawn cleanly between columns)                      -->
+  <!-- ===================================================================== -->
+  <g id="connectors" fill="none">
+    <!-- Left (4 scaffolds) -> Center prism smooth converging Bezier curves -->
+    <path d="M 384 191 C 418 191, 418 252, 443 252" stroke="#94A3B8" stroke-width="1.35" stroke-opacity="0.72" />
+    <path d="M 384 245 C 416 245, 418 252, 443 252" stroke="#94A3B8" stroke-width="1.35" stroke-opacity="0.82" />
+    <path d="M 384 299 C 416 299, 418 252, 443 252" stroke="#94A3B8" stroke-width="1.35" stroke-opacity="0.82" />
+    <path d="M 384 353 C 418 353, 418 252, 443 252" stroke="#94A3B8" stroke-width="1.35" stroke-opacity="0.72" />
+    <!-- Merged entry trunk with crisp arrowhead -->
+    <line x1="442" y1="252" x2="456" y2="252" stroke="#94A3B8" stroke-width="1.6" marker-end="url(#arrowSlate)" />
+    <!-- Subtle source anchor dots on Left container right edge -->
+    <circle cx="384" cy="191" r="2.5" fill="#6366F1" />
+    <circle cx="384" cy="245" r="2.5" fill="#0EA5E9" />
+    <circle cx="384" cy="299" r="2.5" fill="#8B5CF6" />
+    <circle cx="384" cy="353" r="2.5" fill="#10B981" />
+
+    <!-- Center prism -> Right (Humans top card & 5 Harnesses bottom card) -->
+    <path d="M 820 252 C 858 252, 854 167, 892 167" stroke="#94A3B8" stroke-width="1.6" marker-end="url(#arrowSlate)" />
+    <path d="M 820 252 C 858 252, 854 312, 892 312" stroke="#94A3B8" stroke-width="1.6" marker-end="url(#arrowSlate)" />
+    <!-- Subtle luminous origin anchor dot on Center prism right edge -->
+    <circle cx="820" cy="252" r="3.5" fill="#38BDF8" stroke="#F8FAFC" stroke-width="1.5" />
+
+    <!-- Bottom Dashed Return Loop: Consumers -> wiki/ (sources: Ground-Truth lookup) -->
+    <path d="M 1066 390 L 1066 412 Q 1066 426 1052 426 L 228 426 Q 214 426 214 412 L 214 394"
+          stroke="#6366F1" stroke-opacity="0.78" stroke-width="1.5" stroke-dasharray="4 4" stroke-linecap="round"
+          marker-end="url(#arrowReturn)" />
+    <circle cx="1066" cy="390" r="3" fill="#6366F1" fill-opacity="0.85" />
+  </g>
+
+  <!-- Return loop centered pill label -->
+  <g id="return-label">
+    <rect x="518" y="413" width="244" height="26" rx="13" fill="#FFFFFF" stroke="#C7D2FE" stroke-width="1" />
+    <text x="640" y="430" text-anchor="middle" class="sans" font-size="11.5">
+      <tspan class="mono" font-weight="700" fill="#4338CA">sources:</tspan><tspan font-weight="500" fill="#475569"> Ground-Truth lookup</tspan>
+    </text>
+  </g>
+
+  <!-- ===================================================================== -->
+  <!-- COLUMN 1 (LEFT): wiki/ — Human Scaffolds                              -->
+  <!-- ===================================================================== -->
+  <g id="col-left">
+    <rect x="44" y="114" width="340" height="276" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.25" filter="url(#cardShadow)" />
+
+    <!-- Header bar inside wiki/ container -->
+    <!-- Minimal folder icon -->
+    <g transform="translate(60, 130)">
+      <path d="M 1.5 3.5 C 1.5 2.4 2.4 1.5 3.5 1.5 L 7.2 1.5 L 9 3.5 L 14.5 3.5 C 15.6 3.5 16.5 4.4 16.5 5.5 L 16.5 12.5 C 16.5 13.6 15.6 14.5 14.5 14.5 L 3.5 14.5 C 2.4 14.5 1.5 13.6 1.5 12.5 Z"
+            fill="#EEF2FF" stroke="#4F46E5" stroke-width="1.35" stroke-linejoin="round" />
+    </g>
+    <text x="84" y="142.5" class="mono" font-size="14" font-weight="700" fill="#0F172A">wiki/</text>
+    <text x="133" y="142" class="sans" font-size="11.5" font-weight="500" fill="#94A3B8">·</text>
+    <text x="142" y="142" class="sans" font-size="11.5" font-weight="500" fill="#64748B">Human Scaffolds</text>
+
+    <!-- Subtle _template.md tag -->
+    <rect x="275" y="127" width="95" height="22" rx="6" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1" />
+    <text x="322.5" y="141.5" text-anchor="middle" class="mono" font-size="10.5" font-weight="600" fill="#475569">_template.md</text>
+
+    <!-- Subtle internal header divider -->
+    <line x1="58" y1="158" x2="370" y2="158" stroke="#F1F5F9" stroke-width="1.25" />
+
+    <!-- 4 Stacked Scaffold Cards -->
+    <!-- Card 1: timeline/ -->
+    <rect x="58" y="168" width="312" height="46" rx="9" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" />
+    <circle cx="75" cy="191" r="7" fill="#6366F1" fill-opacity="0.14" />
+    <circle cx="75" cy="191" r="3.5" fill="#6366F1" />
+    <text x="92" y="195.5" class="mono" font-size="13" font-weight="700" fill="#0F172A">timeline/</text>
+    <text x="356" y="195" text-anchor="end" class="sans" font-size="11.5" font-weight="500" fill="#64748B">
+      <tspan class="mono">SCHEDULE.md</tspan><tspan fill="#94A3B8"> · </tspan><tspan class="mono">DEC-*</tspan>
+    </text>
+
+    <!-- Card 2: reports/ -->
+    <rect x="58" y="222" width="312" height="46" rx="9" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" />
+    <circle cx="75" cy="245" r="7" fill="#0EA5E9" fill-opacity="0.14" />
+    <circle cx="75" cy="245" r="3.5" fill="#0EA5E9" />
+    <text x="92" y="249.5" class="mono" font-size="13" font-weight="700" fill="#0F172A">reports/</text>
+    <text x="356" y="249" text-anchor="end" class="sans" font-size="12" font-weight="500" fill="#64748B">
+      milestones<tspan fill="#94A3B8"> · </tspan>sources
+    </text>
+
+    <!-- Card 3: decisions/ -->
+    <rect x="58" y="276" width="312" height="46" rx="9" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" />
+    <circle cx="75" cy="299" r="7" fill="#8B5CF6" fill-opacity="0.14" />
+    <circle cx="75" cy="299" r="3.5" fill="#8B5CF6" />
+    <text x="92" y="303.5" class="mono" font-size="13" font-weight="700" fill="#0F172A">decisions/</text>
+    <text x="356" y="303" text-anchor="end" class="sans" font-size="12" font-weight="500" fill="#64748B">
+      MADR<tspan fill="#94A3B8"> · </tspan>why
+    </text>
+
+    <!-- Card 4: specs/ -->
+    <rect x="58" y="330" width="312" height="46" rx="9" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" />
+    <circle cx="75" cy="353" r="7" fill="#10B981" fill-opacity="0.14" />
+    <circle cx="75" cy="353" r="3.5" fill="#10B981" />
+    <text x="92" y="357.5" class="mono" font-size="13" font-weight="700" fill="#0F172A">specs/</text>
+    <text x="356" y="357" text-anchor="end" class="sans" font-size="12" font-weight="500" fill="#64748B">
+      contracts<tspan fill="#94A3B8"> · </tspan>knowhow
+    </text>
+  </g>
+
+  <!-- ===================================================================== -->
+  <!-- COLUMN 2 (CENTER): 0-Token Compiler Focal Prism                       -->
+  <!-- ===================================================================== -->
+  <g id="col-center">
+    <!-- Card shadow + fill -->
+    <rect x="460" y="114" width="360" height="276" rx="16" fill="url(#prismBg)" filter="url(#prismShadow)" />
+    <!-- Subtle internal top glow clipped to card -->
+    <g clip-path="url(#prismClip)">
+      <rect x="460" y="114" width="360" height="276" fill="url(#prismGlow)" />
+      <!-- Crisp top edge luminous accent -->
+      <rect x="520" y="114" width="240" height="2.2" fill="url(#prismHighlight)" />
+    </g>
+    <!-- Crisp gradient outer rim -->
+    <rect x="460.75" y="114.75" width="358.5" height="274.5" rx="15.25" fill="none" stroke="url(#prismBorder)" stroke-width="1.5" />
+
+    <!-- Eyebrow Pill: 0-Token Compiler -->
+    <rect x="559" y="138" width="162" height="24" rx="12" fill="#1E293B" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1" />
+    <circle cx="575" cy="150" r="3" fill="#38BDF8" />
+    <text x="586" y="154" class="sans" font-size="11" font-weight="700" fill="#BAE6FD" letter-spacing="0.04em">0-TOKEN COMPILER</text>
+
+    <!-- Primary Focal Command Plate: omniwiki compile -->
+    <rect x="488" y="176" width="304" height="46" rx="10" fill="#020617" fill-opacity="0.55" stroke="#334155" stroke-width="1.1" />
+    <text x="640" y="204.5" text-anchor="middle" class="mono" font-size="16.5" font-weight="700">
+      <tspan fill="#38BDF8">$</tspan><tspan fill="#F8FAFC" dx="7">omniwiki compile</tspan>
+    </text>
+
+    <!-- 3 Concise Micro-Pills -->
+    <!-- Pill 1: index.md fractal tree -->
+    <rect x="488" y="238" width="304" height="36" rx="9" fill="#1E293B" fill-opacity="0.78" stroke="#334155" stroke-width="1" />
+    <g transform="translate(504, 249)" fill="none" stroke="#38BDF8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="7" cy="2.5" r="1.8" fill="#38BDF8" stroke="none" />
+      <path d="M 7 4.3 L 7 8 M 7 8 L 3 11.5 M 7 8 L 11 11.5" />
+      <circle cx="3" cy="12" r="1.4" fill="#38BDF8" stroke="none" />
+      <circle cx="11" cy="12" r="1.4" fill="#38BDF8" stroke="none" />
+    </g>
+    <text x="530" y="260.5" class="sans" font-size="13" font-weight="500">
+      <tspan class="mono" font-weight="700" fill="#38BDF8">index.md</tspan><tspan fill="#E2E8F0"> fractal tree</tspan>
+    </text>
+
+    <!-- Pill 2: ≤7.2 KB Working Set -->
+    <rect x="488" y="284" width="304" height="36" rx="9" fill="#1E293B" fill-opacity="0.78" stroke="#334155" stroke-width="1" />
+    <g transform="translate(504, 295)" fill="none" stroke="#818CF8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="1.5" y="2" width="11" height="10" rx="2" />
+      <line x1="4.5" y1="5.5" x2="9.5" y2="5.5" />
+      <line x1="4.5" y1="8.5" x2="8" y2="8.5" />
+    </g>
+    <text x="530" y="306.5" class="sans" font-size="13" font-weight="500">
+      <tspan class="mono" font-weight="700" fill="#A5B4FC">≤7.2 KB</tspan><tspan fill="#E2E8F0"> Working Set</tspan>
+    </text>
+
+    <!-- Pill 3: .inactive/ auto-archive -->
+    <rect x="488" y="330" width="304" height="36" rx="9" fill="#1E293B" fill-opacity="0.78" stroke="#334155" stroke-width="1" />
+    <g transform="translate(504, 341)" fill="none" stroke="#34D399" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="1.5" y="2" width="11" height="3.2" rx="1" />
+      <path d="M 2.5 5.2 L 2.5 11 C 2.5 11.8 3.2 12.5 4 12.5 L 10 12.5 C 10.8 12.5 11.5 11.8 11.5 11 L 11.5 5.2" />
+      <line x1="5.5" y1="8.5" x2="8.5" y2="8.5" />
+    </g>
+    <text x="530" y="352.5" class="sans" font-size="13" font-weight="500">
+      <tspan class="mono" font-weight="700" fill="#34D399">.inactive/</tspan><tspan fill="#E2E8F0"> auto-archive</tspan>
+    </text>
+  </g>
+
+  <!-- ===================================================================== -->
+  <!-- COLUMN 3 (RIGHT): Shared Consumers (Humans + 5 Harnesses)             -->
+  <!-- ===================================================================== -->
+  <g id="col-right">
+    <!-- Top Card: Humans -->
+    <rect x="896" y="114" width="340" height="106" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.25" filter="url(#cardShadow)" />
+
+    <!-- User icon badge -->
+    <circle cx="926" cy="142" r="13" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1" />
+    <g transform="translate(919, 135)" fill="none" stroke="#059669" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="7" cy="4.2" r="2.6" />
+      <path d="M 2.2 12.2 C 2.8 9.6 4.7 8.4 7 8.4 C 9.3 8.4 11.2 9.6 11.8 12.2" />
+    </g>
+    <text x="948" y="147" class="sans" font-size="14.5" font-weight="700" fill="#0F172A">Humans</text>
+
+    <!-- Right-aligned tag: plain Git Markdown -->
+    <rect x="1088" y="131" width="132" height="22" rx="11" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1" />
+    <text x="1154" y="145.5" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#475569">plain Git Markdown</text>
+
+    <!-- Action strip: Plan · Decide · Report -->
+    <rect x="912" y="170" width="308" height="34" rx="8" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1" />
+    <text x="1066" y="191.5" text-anchor="middle" class="sans" font-size="13" font-weight="600" fill="#1E293B">
+      Plan<tspan fill="#6366F1" font-weight="700">&#160;&#160;·&#160;&#160;</tspan>Decide<tspan fill="#6366F1" font-weight="700">&#160;&#160;·&#160;&#160;</tspan>Report
+    </text>
+
+    <!-- Bottom Card: 5 Harnesses — 1 Source -->
+    <rect x="896" y="234" width="340" height="156" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.25" filter="url(#cardShadow)" />
+
+    <!-- Harness / layers icon badge -->
+    <circle cx="926" cy="260" r="13" fill="#EEF2FF" stroke="#C7D2FE" stroke-width="1" />
+    <g transform="translate(919, 253)" fill="none" stroke="#4F46E5" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="7,1.5 12.5,4.5 7,7.5 1.5,4.5" />
+      <polyline points="1.5,7.8 7,10.8 12.5,7.8" />
+      <polyline points="1.5,10.6 7,13.4 12.5,10.6" />
+    </g>
+    <text x="948" y="264.5" class="sans" font-size="14" font-weight="700" fill="#0F172A">5 Harnesses — 1 Source</text>
+
+    <!-- SessionStart context row -->
+    <rect x="914" y="282" width="100" height="22" rx="6" fill="#EEF2FF" stroke="#C7D2FE" stroke-width="1" />
+    <text x="964" y="296.5" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#4338CA">SessionStart</text>
+    <text x="1024" y="297" class="sans" font-size="11.5" font-weight="500" fill="#64748B">context injection</text>
+
+    <!-- 5 Crisp Compact Harness Pill Badges (2 balanced rows, symmetric padding) -->
+    <!-- Row 1: Claude, Codex, Cursor -->
+    <rect x="914" y="315" width="84" height="27" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1" />
+    <circle cx="929" cy="328.5" r="3" fill="#6366F1" />
+    <text x="939" y="332.5" class="sans" font-size="12" font-weight="600" fill="#1E293B">Claude</text>
+
+    <rect x="1008" y="315" width="82" height="27" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1" />
+    <circle cx="1023" cy="328.5" r="3" fill="#0EA5E9" />
+    <text x="1033" y="332.5" class="sans" font-size="12" font-weight="600" fill="#1E293B">Codex</text>
+
+    <rect x="1100" y="315" width="84" height="27" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1" />
+    <circle cx="1115" cy="328.5" r="3" fill="#8B5CF6" />
+    <text x="1125" y="332.5" class="sans" font-size="12" font-weight="600" fill="#1E293B">Cursor</text>
+
+    <!-- Row 2: Antigravity, OMP -->
+    <rect x="914" y="350" width="110" height="27" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1" />
+    <circle cx="929" cy="363.5" r="3" fill="#10B981" />
+    <text x="939" y="367.5" class="sans" font-size="12" font-weight="600" fill="#1E293B">Antigravity</text>
+
+    <rect x="1034" y="350" width="72" height="27" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1" />
+    <circle cx="1049" cy="363.5" r="3" fill="#F59E0B" />
+    <text x="1059" y="367.5" class="sans" font-size="12" font-weight="600" fill="#1E293B">OMP</text>
+  </g>
+</svg>
