@@ -11,6 +11,7 @@ import ts from "typescript";
 import activateOmpPackageExtension from "../adapters/omp-extension.js";
 import {
   HIDE_CURSOR,
+  PRESET_CHOICE_ORDER,
   SHOW_CURSOR,
   WIKI_BUDGETS,
   buildAgentsSnippetBody,
@@ -23,6 +24,7 @@ import {
   detectDefaultLang,
   displayWidth,
   drawBox,
+  getMessages,
   materializeWikiTree,
   padRight,
   renderBanner,
@@ -1914,22 +1916,113 @@ function runPtySession(options: {
   return JSON.parse(res.stdout) as PtySessionResult;
 }
 
-function assertRenderedBoxBordersAligned(rawStepOutput: string, expectedWidth: number, label: string): void {
+const PICTOGRAPHIC_EMOJI_RE = /\p{Extended_Pictographic}/u;
+
+function extractLastPtyFrame(rawStepOutput: string): string {
   const frames = rawStepOutput.split("\x1b[2J\x1b[H");
-  const lastFrame = frames[frames.length - 1] ?? rawStepOutput;
-  const plainLines = stripAnsi(lastFrame)
+  return frames[frames.length - 1] ?? rawStepOutput;
+}
+
+function getPlainFrameLines(rawStepOutput: string): string[] {
+  const lastFrame = extractLastPtyFrame(rawStepOutput);
+  return stripAnsi(lastFrame)
     .replace(/\r\n/g, "\n")
     .split("\n")
     .map((line) => line.replace(/\r/g, ""));
-  const boxLines = plainLines.filter((line) => /^[╭│╰].*[╮│╯]$/.test(line));
+}
+
+function assertNoPictographicEmoji(text: string, label: string): void {
+  const plain = stripAnsi(text);
+  const match = plain.match(PICTOGRAPHIC_EMOJI_RE);
+  assert.equal(
+    match,
+    null,
+    `Unexpected pictographic emoji ${JSON.stringify(match?.[0])} in ${label}:\n${plain}`,
+  );
+}
+
+function assertFitsTerminalViewport(
+  rawStepOutput: string,
+  cols: number,
+  maxRows: number,
+  label: string,
+): number {
+  const rawLines = getPlainFrameLines(rawStepOutput);
+  let totalTerminalRows = 0;
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i]!;
+    const width = displayWidth(line);
+    assert.ok(
+      width <= cols,
+      `Row ${i + 1} in ${label} exceeded ${cols} cols (${width} cols), causing horizontal wrap: ${JSON.stringify(line)}`,
+    );
+    totalTerminalRows += Math.max(1, Math.ceil(width / cols));
+  }
+  assert.ok(
+    totalTerminalRows <= maxRows,
+    `Screen ${label} overflowed ${cols}x${maxRows} viewport (${totalTerminalRows} terminal rows > ${maxRows}, causing vertical scroll clipping):\n${rawLines.join("\n")}`,
+  );
+
+  const contentLines =
+    rawLines.length > 0 && rawLines[rawLines.length - 1] === ""
+      ? rawLines.slice(0, -1)
+      : rawLines;
+  assert.ok(
+    contentLines.length > 0 && contentLines.length <= maxRows,
+    `Expected 1..${maxRows} rendered content rows in ${label}, got ${contentLines.length}`,
+  );
+  return contentLines.length;
+}
+
+function assertRenderedBoxBordersAligned(rawStepOutput: string, expectedWidth: number, label: string): void {
+  const plainLines = getPlainFrameLines(rawStepOutput);
+  const boxLines = plainLines.filter((line) => /^[╭│╰]/.test(line));
   assert.ok(boxLines.length >= 3, `Expected rendered box rows in ${label}, got:\n${plainLines.join("\n")}`);
+  let openBoxes = 0;
+  let closedBoxes = 0;
   for (const row of boxLines) {
+    assert.match(row, /^[╭│╰].*[╮│╯]$/, `Broken box border in ${label}: ${JSON.stringify(row)}`);
+    if (row.startsWith("╭")) {
+      assert.ok(row.endsWith("╮"), `Unclosed top box corner in ${label}: ${JSON.stringify(row)}`);
+      openBoxes += 1;
+    } else if (row.startsWith("╰")) {
+      assert.ok(row.endsWith("╯"), `Unclosed bottom box corner in ${label}: ${JSON.stringify(row)}`);
+      closedBoxes += 1;
+    } else {
+      assert.ok(row.endsWith("│"), `Broken side box border in ${label}: ${JSON.stringify(row)}`);
+    }
     assert.equal(
       displayWidth(row),
       expectedWidth,
       `Misaligned box border in ${label} (width=${displayWidth(row)} != ${expectedWidth}): ${JSON.stringify(row)}`,
     );
   }
+  assert.ok(
+    openBoxes >= 1 && openBoxes === closedBoxes,
+    `Unbalanced box borders in ${label}: open=${openBoxes}, closed=${closedBoxes}`,
+  );
+}
+
+function findInkColumnGroupWidths(pixelInnerRows: readonly string[]): number[] {
+  const canvasWidth = pixelInnerRows[0]?.length ?? 0;
+  const groups: number[] = [];
+  let currentWidth = 0;
+  for (let x = 0; x < canvasWidth; x += 1) {
+    const hasInk = pixelInnerRows.some((row) => {
+      const ch = row[x];
+      return ch === "▀" || ch === "▄" || ch === "█";
+    });
+    if (hasInk) {
+      currentWidth += 1;
+    } else if (currentWidth > 0) {
+      groups.push(currentWidth);
+      currentWidth = 0;
+    }
+  }
+  if (currentWidth > 0) {
+    groups.push(currentWidth);
+  }
+  return groups;
 }
 
 test("TUI layout primitives (displayWidth, truncateWidth, padRight, drawBox, renderBanner) align CJK, ASCII, emoji, and ANSI to exact columns", () => {
@@ -1989,6 +2082,13 @@ test("TUI layout primitives (displayWidth, truncateWidth, padRight, drawBox, ren
       drawBox(mixedLines, { width }),
       drawBox(mixedLines, { width, title: "项目状态" }),
       drawBox(mixedLines, { width, title: "项目状态", subtitle: "中文/EN" }),
+      drawBox(mixedLines, {
+        width,
+        title: "项目状态",
+        subtitle: "中文/EN",
+        footer: "第 1 / 2 步",
+        footerRight: "方向键 + 回车",
+      }),
     ];
 
     for (const box of boxes) {
@@ -2013,7 +2113,7 @@ test("TUI layout primitives (displayWidth, truncateWidth, padRight, drawBox, ren
     }
   }
 
-  // renderBanner also keeps every row aligned to exact width in both zh and en.
+  // renderBanner keeps every row aligned to exact width (7 rows: top + 5 pixel rows + bottom) in both zh and en.
   for (const [lang, subtitle, width] of [
     ["zh", "人与 AI 共享的项目知识库", 76],
     ["en", "Shared Project Wiki for AI", 76],
@@ -2021,10 +2121,210 @@ test("TUI layout primitives (displayWidth, truncateWidth, padRight, drawBox, ren
   ] as const) {
     const banner = renderBanner({ version: "0.1.0", subtitle, lang, width });
     const rows = banner.split("\n");
-    assert.equal(rows.length, 4);
+    assert.equal(rows.length, 7);
     for (const row of rows) {
       assert.equal(displayWidth(row), width, `Banner row misaligned (${lang}, ${width}): ${stripAnsi(row)}`);
     }
+  }
+});
+
+test("TUI i18n messages (zh and en) contain zero pictographic emojis across all strings and formatters", () => {
+  const formatterSamples: Record<string, readonly (readonly unknown[])[]> = {
+    "app.stepOf": [[1, 2]],
+    "app.moreAbove": [[3]],
+    "app.moreBelow": [[4]],
+    "wizard.step1DirNote": [["wiki"]],
+    "wizard.selectedCount": [[3, 5]],
+    "wizard.doneWikiDir": [["wiki", "[DEV] 软件开发"]],
+    "wizard.doneFiles": [[5, 1]],
+    "wizard.doneAdapters": [["Claude Code · Codex", 4, 2]],
+    "dashboard.statsValue": [[12, 5]],
+    "compile.summary": [[12, 5, 2, 1]],
+    "compile.lockFailed": [["EACCES"]],
+    "doctor.autoFixApplied": [[2, 3]],
+    "browse.fileTitle": [["decisions/"]],
+    "browse.activeNodesCount": [[1], [5]],
+    "browse.templatesCount": [[1], [3]],
+    "browse.fileViewTitle": [["decisions/use-ts.md"]],
+    "addModules.resultSummary": [[["specs", "tasks"], 4, 0]],
+    "sync.resultSummary": [["Claude Code", 3, 1]],
+    "errors.generic": [["unexpected error"]],
+  };
+
+  for (const lang of ["zh", "en"] as const) {
+    const msg = getMessages(lang);
+    const seenFormatters = new Set<string>();
+    let checkedStrings = 0;
+
+    const visit = (value: unknown, path: string): void => {
+      if (typeof value === "string") {
+        assertNoPictographicEmoji(value, `getMessages("${lang}").${path}`);
+        checkedStrings += 1;
+        return;
+      }
+      if (typeof value === "function") {
+        const samples = formatterSamples[path];
+        assert.ok(samples, `Missing formatter sample args for TuiMessages path ${JSON.stringify(path)}`);
+        seenFormatters.add(path);
+        for (const args of samples) {
+          const rendered = (value as (...fnArgs: unknown[]) => unknown)(...args);
+          assert.equal(
+            typeof rendered,
+            "string",
+            `Expected string return from getMessages("${lang}").${path}`,
+          );
+          assertNoPictographicEmoji(rendered as string, `getMessages("${lang}").${path}(${JSON.stringify(args)})`);
+          checkedStrings += 1;
+        }
+        return;
+      }
+      if (value !== null && typeof value === "object") {
+        for (const [key, child] of Object.entries(value)) {
+          visit(child, path ? `${path}.${key}` : key);
+        }
+      }
+    };
+
+    visit(msg, "");
+    assert.ok(checkedStrings >= 100, `Expected >=100 inspected message strings for ${lang}, got ${checkedStrings}`);
+    assert.deepEqual(
+      [...seenFormatters].sort(),
+      Object.keys(formatterSamples).sort(),
+      `Formatter inventory mismatch for ${lang}`,
+    );
+
+    // Presets use uniform crisp monospace tags instead of pictographic emojis.
+    const expectedTags = {
+      engineering: "[DEV]",
+      research: "[LAB]",
+      minimal: "[MIN]",
+      full: "[ALL]",
+      custom: "[ + ]",
+    } as const;
+    for (const presetId of PRESET_CHOICE_ORDER) {
+      assert.ok(
+        msg.presets[presetId].label.startsWith(expectedTags[presetId]),
+        `Expected ${lang} preset ${presetId} to start with ${expectedTags[presetId]}, got ${JSON.stringify(msg.presets[presetId].label)}`,
+      );
+    }
+  }
+});
+
+test("renderBanner renders half-block pixel art for the book+sprout and OMNIWIKI logo with exact displayWidth, color/NO_COLOR fidelity, and zero emojis", () => {
+  const prevNoColor = process.env.NO_COLOR;
+  const prevForceColor = process.env.FORCE_COLOR;
+  const prevColorTerm = process.env.COLORTERM;
+  const prevTerm = process.env.TERM;
+
+  try {
+    // 1. TrueColor rendering across standard (76), compact (52), and narrow (40) widths in ZH and EN.
+    delete process.env.NO_COLOR;
+    delete process.env.FORCE_COLOR;
+    process.env.COLORTERM = "truecolor";
+    process.env.TERM = "xterm-256color";
+
+    const cases = [
+      { lang: "zh" as const, subtitle: "人与 AI 共享的项目知识库", statusLine: "第 1 / 2 步", width: 76 },
+      { lang: "en" as const, subtitle: "Shared Project Wiki for AI", statusLine: "Step 1 of 2", width: 76 },
+      { lang: "zh" as const, subtitle: "人与 AI 共享的项目知识库", statusLine: undefined, width: 76 },
+      { lang: "en" as const, subtitle: "Shared Project Wiki for AI", statusLine: undefined, width: 52 },
+      { lang: "zh" as const, subtitle: "人与 AI 共享的项目知识库", statusLine: undefined, width: 40 },
+    ];
+
+    for (const c of cases) {
+      const banner = renderBanner({
+        version: "0.1.0",
+        subtitle: c.subtitle,
+        lang: c.lang,
+        statusLine: c.statusLine,
+        width: c.width,
+      });
+      assertNoPictographicEmoji(banner, `renderBanner(${c.lang}, width=${c.width})`);
+
+      const rows = banner.split("\n");
+      assert.equal(rows.length, 7, `Expected compact 7-row banner for width=${c.width}, got ${rows.length}`);
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i]!;
+        const plain = stripAnsi(row);
+        assert.equal(
+          displayWidth(row),
+          c.width,
+          `Banner row ${i} misaligned (${c.lang}, width=${c.width}): width=${displayWidth(row)} !== ${c.width}`,
+        );
+        if (i === 0) {
+          assert.ok(plain.startsWith("╭") && plain.endsWith("╮"), `Invalid banner top border: ${plain}`);
+          assert.ok(plain.includes("OmniWiki"), `Expected brand title in top border: ${plain}`);
+        } else if (i === rows.length - 1) {
+          assert.ok(plain.startsWith("╰") && plain.endsWith("╯"), `Invalid banner bottom border: ${plain}`);
+          if (c.statusLine) {
+            assert.ok(plain.includes(c.statusLine), `Expected statusLine in bottom border: ${plain}`);
+          }
+        } else {
+          assert.ok(plain.startsWith("│") && plain.endsWith("│"), `Invalid banner side border: ${plain}`);
+        }
+      }
+
+      const pixelInnerRows = rows.slice(1, 6).map((row) => stripAnsi(row).slice(1, -1));
+      const pixelJoined = pixelInnerRows.join("\n");
+      assert.ok(pixelJoined.includes("▀"), `Expected upper half-block ▀ in banner (width=${c.width})`);
+      assert.ok(pixelJoined.includes("▄"), `Expected lower half-block ▄ in banner (width=${c.width})`);
+      assert.ok(pixelJoined.includes("█"), `Expected full block █ in banner (width=${c.width})`);
+
+      if (c.width === 76) {
+        // Verify exact GitHub hero RGB palette (espresso plaque, terracotta cover/cursor, sage leaves, cream pages, ivory OMNIWIKI).
+        assert.ok(banner.includes("48;2;30;27;24m"), "Expected #1E1B18 espresso plaque background");
+        assert.ok(banner.includes("200;100;50m"), "Expected #C86432 terracotta cover/cursor color");
+        assert.ok(banner.includes("63;132;90m"), "Expected #3F845A botanical sage leaf color");
+        assert.ok(banner.includes("111;179;130m"), "Expected #6FB382 sunlit sage highlight color");
+        assert.ok(banner.includes("250;246;236m"), "Expected #FAF6EC cream stationery page color");
+        assert.ok(banner.includes("245;238;224m"), "Expected #F5EEE0 ivory OMNIWIKI letter color");
+
+        // Verify horizontal pixel geometry: 13-col book+sprout + O-M-N-I-W-I-K-I + 2-col block cursor.
+        assert.deepEqual(
+          findInkColumnGroupWidths(pixelInnerRows),
+          [13, 6, 7, 7, 4, 7, 4, 6, 4, 2],
+          `Unexpected horizontal pixel silhouette for 76-col hero banner:\n${pixelJoined}`,
+        );
+      } else if (c.width === 52) {
+        // Compact silhouette: 9-col book+sprout + 7px O-M-N-I-W-I-K-I + 1-col cursor.
+        assert.deepEqual(
+          findInkColumnGroupWidths(pixelInnerRows),
+          [9, 4, 5, 4, 1, 5, 1, 4, 1, 1],
+          `Unexpected compact 52-col hero silhouette:\n${pixelJoined}`,
+        );
+      } else if (c.width === 40) {
+        // Ultra-narrow fallback centers the 13-col book+sprout.
+        assert.deepEqual(findInkColumnGroupWidths(pixelInnerRows), [13]);
+      }
+    }
+
+    // 2. NO_COLOR monochrome half-block fallback preserves 7 rows, exact width, and full pixel silhouette with zero ANSI.
+    process.env.NO_COLOR = "1";
+    const monoBanner = renderBanner({
+      version: "0.1.0",
+      subtitle: "Shared Project Wiki for AI",
+      lang: "en",
+      width: 76,
+    });
+    assert.equal(monoBanner, stripAnsi(monoBanner), "NO_COLOR banner must emit zero ANSI escapes");
+    assertNoPictographicEmoji(monoBanner, "NO_COLOR renderBanner");
+    const monoRows = monoBanner.split("\n");
+    assert.equal(monoRows.length, 7);
+    for (const row of monoRows) {
+      assert.equal(displayWidth(row), 76, `NO_COLOR banner row misaligned: ${JSON.stringify(row)}`);
+    }
+    const monoInner = monoRows.slice(1, 6).map((row) => row.slice(1, -1));
+    assert.ok(monoInner.join("").includes("▀") && monoInner.join("").includes("▄") && monoInner.join("").includes("█"));
+    assert.deepEqual(findInkColumnGroupWidths(monoInner), [13, 6, 7, 7, 4, 7, 4, 6, 4, 2]);
+  } finally {
+    if (prevNoColor === undefined) delete process.env.NO_COLOR;
+    else process.env.NO_COLOR = prevNoColor;
+    if (prevForceColor === undefined) delete process.env.FORCE_COLOR;
+    else process.env.FORCE_COLOR = prevForceColor;
+    if (prevColorTerm === undefined) delete process.env.COLORTERM;
+    else process.env.COLORTERM = prevColorTerm;
+    if (prevTerm === undefined) delete process.env.TERM;
+    else process.env.TERM = prevTerm;
   }
 });
 
@@ -2165,13 +2465,13 @@ test(
         },
         steps: [
           {
-            // Step 1: Chinese welcome + preset picker -> press Enter to choose `软件开发` (engineering).
-            waitFor: ["OmniWiki", "第 1 / 2 步", "选一个最贴合你项目的起步方案", "软件开发", "Esc 退出"],
+            // Step 1: Chinese welcome + preset picker -> press Enter to choose `[DEV] 软件开发` (engineering).
+            waitFor: ["OmniWiki", "第 1 / 2 步", "选一个最贴合你项目的起步方案", "[DEV] 软件开发", "Esc 退出"],
             send: "\r",
           },
           {
-            // Step 2: AI harness picker (all 5 pre-selected) -> press Enter to confirm.
-            waitFor: ["第 2 / 2 步", "勾选你正在使用的 AI 工具", "Claude Code", "已选 5 / 5 项", "Esc 返回"],
+            // Step 2: AI harness picker (all 5 pre-selected with `[■]`) -> press Enter to confirm.
+            waitFor: ["第 2 / 2 步", "勾选你正在使用的 AI 工具", "[■]", "Claude Code", "已选 5 / 5 项", "Esc 返回"],
             send: "\r",
           },
           {
@@ -2185,20 +2485,36 @@ test(
       assert.equal(session.error, null, `PTY setup failed: ${session.error}`);
       assert.equal(session.exitCode, 0, `Expected exit 0, got ${session.exitCode}`);
 
-      // Verify clean Chinese rendering, zero 80x24 ellipsis truncation, and exact 76-col box borders.
-      assertRenderedBoxBordersAligned(session.stepOutputs[0]!, 76, "Wizard Step 1");
-      assertRenderedBoxBordersAligned(session.stepOutputs[1]!, 76, "Wizard Step 2");
-      assertRenderedBoxBordersAligned(session.stepOutputs[2]!, 76, "Wizard Done Card");
+      // Verify clean Chinese rendering, <=24-row fit (zero vertical scroll clipping),
+      // zero pictographic emojis, zero 80x24 ellipsis truncation, and exact 76-col box borders.
+      assertNoPictographicEmoji(session.rawOutput, "Wizard full PTY session");
       for (const [idx, label] of [
         [0, "Wizard Step 1"],
         [1, "Wizard Step 2"],
         [2, "Wizard Done Card"],
       ] as const) {
+        const stepRaw = session.stepOutputs[idx]!;
+        const framePlain = stripAnsi(extractLastPtyFrame(stepRaw));
+        assertNoPictographicEmoji(framePlain, label);
+        assertFitsTerminalViewport(stepRaw, 80, 24, label);
+        assertRenderedBoxBordersAligned(stepRaw, 76, label);
         assert.ok(
-          !stripAnsi(session.stepOutputs[idx]!).includes("…"),
-          `Unexpected 80x24 truncation ellipsis in ${label}:\n${stripAnsi(session.stepOutputs[idx]!)}`,
+          !framePlain.includes("…"),
+          `Unexpected 80x24 truncation ellipsis in ${label}:\n${framePlain}`,
         );
       }
+
+      // Wizard Step 1 renders pixel-art banner (`▀`/`▄`/`█`), `▸` selector, and all 5 monospace preset tags without scrolling.
+      const step1Plain = stripAnsi(extractLastPtyFrame(session.stepOutputs[0]!));
+      assert.ok(
+        step1Plain.includes("▀") && step1Plain.includes("▄") && step1Plain.includes("█"),
+        `Expected half-block pixel art in Wizard Step 1:\n${step1Plain}`,
+      );
+      assert.ok(step1Plain.includes("▸"), `Expected active selector ▸ in Wizard Step 1:\n${step1Plain}`);
+      for (const tag of ["[DEV]", "[LAB]", "[MIN]", "[ALL]", "[ + ]"]) {
+        assert.ok(step1Plain.includes(tag), `Expected preset tag ${tag} in Wizard Step 1:\n${step1Plain}`);
+      }
+      assert.ok(!step1Plain.includes("▲") && !step1Plain.includes("▼"), "Wizard Step 1 must fit without list scrolling");
 
       // Terminal cursor hide + restore sequence emitted properly.
       assert.ok(session.rawOutput.includes(HIDE_CURSOR), "Expected HIDE_CURSOR sequence");
@@ -2324,17 +2640,86 @@ test(
       assert.equal(session.error, null, `PTY dashboard failed: ${session.error}`);
       assert.equal(session.exitCode, 0, `Expected exit 0, got ${session.exitCode}`);
 
-      // Verify exact 76-col box border alignment and zero 80x24 truncation ellipsis on both ZH & EN dashboards.
-      assertRenderedBoxBordersAligned(session.stepOutputs[0]!, 76, "Chinese Live Dashboard");
-      assertRenderedBoxBordersAligned(session.stepOutputs[1]!, 76, "English Live Dashboard");
-      assert.ok(
-        !stripAnsi(session.stepOutputs[0]!).includes("…"),
-        `Unexpected 80x24 truncation ellipsis in Chinese Live Dashboard:\n${stripAnsi(session.stepOutputs[0]!)}`,
+      // Verify zero pictographic emojis across the entire interactive dashboard session.
+      assertNoPictographicEmoji(session.rawOutput, "Dashboard full PTY session");
+
+      // Verify <=24-row fit (zero vertical scroll clipping), exact 76-col box border alignment,
+      // half-block pixel art, all 8 menu items visible, and zero 80x24 truncation ellipsis on both ZH & EN dashboards.
+      for (const [idx, label] of [
+        [0, "Chinese Live Dashboard"],
+        [1, "English Live Dashboard"],
+      ] as const) {
+        const stepRaw = session.stepOutputs[idx]!;
+        const framePlain = stripAnsi(extractLastPtyFrame(stepRaw));
+        assertNoPictographicEmoji(framePlain, label);
+        assertFitsTerminalViewport(stepRaw, 80, 24, label);
+        assertRenderedBoxBordersAligned(stepRaw, 76, label);
+        assert.ok(
+          !framePlain.includes("…"),
+          `Unexpected 80x24 truncation ellipsis in ${label}:\n${framePlain}`,
+        );
+        assert.ok(
+          framePlain.includes("▀") && framePlain.includes("▄") && framePlain.includes("█"),
+          `Expected half-block pixel art in ${label}:\n${framePlain}`,
+        );
+        assert.ok(framePlain.includes("▸"), `Expected active selector ▸ in ${label}:\n${framePlain}`);
+        assert.ok(!framePlain.includes("▲") && !framePlain.includes("▼"), `${label} must show all 8 items without scrolling`);
+        for (let n = 1; n <= 8; n += 1) {
+          assert.ok(framePlain.includes(`${n}. `), `Expected menu item ${n} visible in ${label}:\n${framePlain}`);
+        }
+      }
+      assertFitsTerminalViewport(session.stepOutputs[2]!, 80, 24, "Doctor Report Pager");
+      assertFitsTerminalViewport(session.stepOutputs[4]!, 80, 24, "Compile Result Pager");
+
+      // Also verify an 80x24 Live Dashboard with ALL 5 harnesses + engineering preset fits <=24 rows with 0 `…` and 0 emojis.
+      const fullProjectDir = join(workspace, "full-harness-dashboard");
+      await mkdir(fullProjectDir, { recursive: true });
+      assert.equal(
+        await runCli([
+          "init",
+          "--preset",
+          "engineering",
+          "--harnesses",
+          "all",
+          "--lang",
+          "zh",
+          "--cwd",
+          fullProjectDir,
+          "--yes",
+        ]),
+        0,
       );
-      assert.ok(
-        !stripAnsi(session.stepOutputs[1]!).includes("…"),
-        `Unexpected 80x24 truncation ellipsis in English Live Dashboard:\n${stripAnsi(session.stepOutputs[1]!)}`,
-      );
+      const fullSession = runPtySession({
+        args: [],
+        cwd: fullProjectDir,
+        cols: 80,
+        rows: 24,
+        env: { TZ: "Asia/Shanghai", LANG: "en_US.UTF-8" },
+        steps: [
+          {
+            waitFor: ["项目状态", "full-harness-dashboard", "全部 5 个工具", "8. 退出", "Esc 退出"],
+            send: "l",
+          },
+          {
+            waitFor: ["Project Status", "full-harness-dashboard", "all 5 tools", "8. Quit", "Esc Quit"],
+            send: "8",
+          },
+        ],
+      });
+      assert.equal(fullSession.error, null, `Full-harness dashboard PTY failed: ${fullSession.error}`);
+      assert.equal(fullSession.exitCode, 0, `Expected exit 0, got ${fullSession.exitCode}`);
+      assertNoPictographicEmoji(fullSession.rawOutput, "Full-harness dashboard PTY session");
+      for (const [idx, label] of [
+        [0, "Full-harness ZH Dashboard"],
+        [1, "Full-harness EN Dashboard"],
+      ] as const) {
+        const stepRaw = fullSession.stepOutputs[idx]!;
+        const framePlain = stripAnsi(extractLastPtyFrame(stepRaw));
+        assertFitsTerminalViewport(stepRaw, 80, 24, label);
+        assertRenderedBoxBordersAligned(stepRaw, 76, label);
+        assert.ok(!framePlain.includes("…"), `Unexpected truncation ellipsis in ${label}:\n${framePlain}`);
+        assert.ok(framePlain.includes("▀") && framePlain.includes("▄") && framePlain.includes("█"));
+      }
 
       // Verify clean exit goodbye & terminal cursor restore sequence (`\x1b[?25h`).
       assert.match(stripAnsi(session.rawOutput), /Closed OmniWiki/);

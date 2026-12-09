@@ -318,7 +318,30 @@ export function isColorEnabled(): boolean {
 
 function supportsTrueColor(): boolean {
   const ct = (process.env.COLORTERM ?? "").toLowerCase();
-  return ct === "truecolor" || ct === "24bit";
+  if (ct === "truecolor" || ct === "24bit") return true;
+  const tp = (process.env.TERM_PROGRAM ?? "").toLowerCase();
+  if (tp === "apple_terminal") return false;
+  if (
+    tp === "iterm.app" ||
+    tp === "wezterm" ||
+    tp === "vscode" ||
+    tp === "ghostty" ||
+    tp === "hyper" ||
+    tp === "alacritty"
+  ) {
+    return true;
+  }
+  if (process.env.WT_SESSION || process.env.KITTY_WINDOW_ID) return true;
+  const term = (process.env.TERM ?? "").toLowerCase();
+  return (
+    term.includes("256color") ||
+    term.includes("truecolor") ||
+    term.includes("direct") ||
+    term.includes("kitty") ||
+    term.includes("ghostty") ||
+    term.includes("wezterm") ||
+    term.includes("alacritty")
+  );
 }
 
 function fgColor(r: number, g: number, b: number, fallback256: number): (text: string) => string {
@@ -395,9 +418,56 @@ export function showCursor(): void {
 export interface DrawBoxOptions {
   title?: string;
   subtitle?: string;
+  footer?: string;
+  footerRight?: string;
   width?: number;
   borderColor?: (s: string) => string;
   paddingX?: number;
+}
+
+function buildHorizontalBorder(
+  leftCorner: string,
+  rightCorner: string,
+  leftLabel: string | undefined,
+  rightLabel: string | undefined,
+  boxWidth: number,
+  bc: (s: string) => string,
+): string {
+  if (leftLabel) {
+    const maxLeftCols = Math.max(1, boxWidth - 6);
+    const fittedLeft = truncateWidth(leftLabel, maxLeftCols);
+    const leftSegment = ` ${fittedLeft} `;
+    const leftW = displayWidth(leftSegment);
+
+    let rightSegment = "";
+    let rightW = 0;
+    if (rightLabel) {
+      const candidate = ` ${rightLabel} `;
+      const candidateW = displayWidth(candidate);
+      if (2 + leftW + 1 + candidateW + 2 <= boxWidth) {
+        rightSegment = candidate;
+        rightW = candidateW;
+      }
+    }
+
+    if (rightSegment) {
+      const midDashes = Math.max(1, boxWidth - 2 - leftW - rightW - 2);
+      return `${bc(`${leftCorner}─`)}${leftSegment}${bc("─".repeat(midDashes))}${rightSegment}${bc(`─${rightCorner}`)}`;
+    }
+    const rightDashes = Math.max(0, boxWidth - 3 - leftW);
+    return `${bc(`${leftCorner}─`)}${leftSegment}${bc(`${"─".repeat(rightDashes)}${rightCorner}`)}`;
+  }
+
+  if (rightLabel) {
+    const maxRightCols = Math.max(1, boxWidth - 6);
+    const fittedRight = truncateWidth(rightLabel, maxRightCols);
+    const rightSegment = ` ${fittedRight} `;
+    const rightW = displayWidth(rightSegment);
+    const leftDashes = Math.max(0, boxWidth - 3 - rightW);
+    return `${bc(`${leftCorner}${"─".repeat(leftDashes)}`)}${rightSegment}${bc(`─${rightCorner}`)}`;
+  }
+
+  return bc(`${leftCorner}${"─".repeat(boxWidth - 2)}${rightCorner}`);
 }
 
 /**
@@ -410,35 +480,7 @@ export function drawBox(lines: readonly string[], opts: DrawBoxOptions = {}): st
   const innerWidth = Math.max(1, boxWidth - 2 - padX * 2);
   const bc = opts.borderColor ?? theme.muted;
 
-  // Build top border with exact width === boxWidth
-  let topBorder: string;
-  if (opts.title) {
-    const maxTitleCols = Math.max(1, boxWidth - 6);
-    const titleFitted = truncateWidth(opts.title, maxTitleCols);
-    const titleSegment = ` ${titleFitted} `;
-    const titleW = displayWidth(titleSegment);
-
-    let subSegment = "";
-    let subW = 0;
-    if (opts.subtitle) {
-      const candidate = ` ${opts.subtitle} `;
-      const candidateW = displayWidth(candidate);
-      if (2 + titleW + 1 + candidateW + 2 <= boxWidth) {
-        subSegment = candidate;
-        subW = candidateW;
-      }
-    }
-
-    if (subSegment) {
-      const midDashes = Math.max(1, boxWidth - 2 - titleW - subW - 2);
-      topBorder = `${bc("╭─")}${titleSegment}${bc("─".repeat(midDashes))}${subSegment}${bc("─╮")}`;
-    } else {
-      const rightDashes = Math.max(0, boxWidth - 3 - titleW);
-      topBorder = `${bc("╭─")}${titleSegment}${bc(`${"─".repeat(rightDashes)}╮`)}`;
-    }
-  } else {
-    topBorder = bc(`╭${"─".repeat(boxWidth - 2)}╮`);
-  }
+  const topBorder = buildHorizontalBorder("╭", "╮", opts.title, opts.subtitle, boxWidth, bc);
 
   const pad = " ".repeat(padX);
   const expandedLines = lines.length > 0 ? lines.flatMap((line) => line.split("\n")) : [""];
@@ -448,7 +490,7 @@ export function drawBox(lines: readonly string[], opts: DrawBoxOptions = {}): st
     return `${bc("│")}${pad}${fitted}${pad}${bc("│")}`;
   });
 
-  const bottomBorder = bc(`╰${"─".repeat(boxWidth - 2)}╯`);
+  const bottomBorder = buildHorizontalBorder("╰", "╯", opts.footer, opts.footerRight, boxWidth, bc);
   return [topBorder, ...bodyRows, bottomBorder].join("\n");
 }
 
@@ -460,44 +502,369 @@ export interface BannerOptions {
   width?: number;
 }
 
+interface PixelColor {
+  rgb: readonly [number, number, number];
+  c256: number;
+}
+
+// Exact visual identity palette from docs/assets/omniwiki-hero.svg
+// framed on a warm espresso plaque (#1E1B18) so it pops on both dark & light terminals.
+const HERO_PALETTE: Record<string, PixelColor> = {
+  ".": { rgb: [30, 27, 24], c256: 234 }, // #1E1B18 warm espresso badge background
+  d: { rgb: [41, 92, 62], c256: 23 }, // #295C3E deep botanical sage shade
+  g: { rgb: [63, 132, 90], c256: 71 }, // #3F845A botanical sage leaf fill
+  l: { rgb: [111, 179, 130], c256: 114 }, // #6FB382 sunlit sage leaf highlight
+  t: { rgb: [124, 83, 56], c256: 95 }, // #7C5338 warm wood stem rooted in spine
+  W: { rgb: [250, 246, 236], c256: 230 }, // #FAF6EC bright cream stationery pages
+  p: { rgb: [229, 218, 195], c256: 187 }, // #E5DAC3 warm cream page fold
+  s: { rgb: [184, 168, 141], c256: 144 }, // #B8A88D center gutter shadow
+  C: { rgb: [200, 100, 50], c256: 166 }, // #C86432 terracotta book cover & block cursor
+  H: { rgb: [223, 129, 72], c256: 173 }, // #DF8148 sunlit terracotta highlight
+  S: { rgb: [148, 66, 28], c256: 130 }, // #94421C deep terracotta spine
+  L: { rgb: [255, 253, 247], c256: 231 }, // #FFFDF7 sunlit ivory letter top edge
+  F: { rgb: [245, 238, 224], c256: 230 }, // #F5EEE0 warm stationery ivory letter body
+  B: { rgb: [224, 212, 191], c256: 187 }, // #E0D4BF warm parchment letter base bevel
+};
+
+// 13x10 Open terracotta pixel book + 3-leaf botanical sage sprout (symmetric around x=6).
+const HERO_BOOK_13: readonly string[] = [
+  "......lg.....",
+  ".....lggd....",
+  ".lg...gd..lg.",
+  ".lggd.t.lggd.",
+  "..dg.ttt.gd..",
+  ".WWWW.t.WWWW.",
+  "CWWWWpspWWWWC",
+  "CWWWWpspWWWWC",
+  "HppppSSSppppC",
+  ".CCCCSSSCCCC.",
+];
+
+// 9x10 Compact book + sprout for narrow terminals (width 48..75).
+const HERO_BOOK_9: readonly string[] = [
+  "....lg...",
+  "...lggd..",
+  "lg..gd.lg",
+  "ggd.t.lgg",
+  ".d.ttt.d.",
+  ".WW.t.WW.",
+  "CWWpspWWC",
+  "CWWpspWWC",
+  "HppSSSppC",
+  ".CCSSSCC.",
+];
+
+// Hand-crafted 9px-tall proportional pixel glyphs for OMNIWIKI (2px bold stems).
+const HERO_GLYPHS_9PX: Record<string, readonly string[]> = {
+  O: [
+    ".####.",
+    "######",
+    "##..##",
+    "##..##",
+    "##..##",
+    "##..##",
+    "##..##",
+    "######",
+    ".####.",
+  ],
+  M: [
+    "##...##",
+    "###.###",
+    "#######",
+    "##.#.##",
+    "##.#.##",
+    "##...##",
+    "##...##",
+    "##...##",
+    "##...##",
+  ],
+  N: [
+    "##...##",
+    "###..##",
+    "###..##",
+    "####.##",
+    "##.#.##",
+    "##.####",
+    "##..###",
+    "##..###",
+    "##...##",
+  ],
+  I: [
+    "####",
+    ".##.",
+    ".##.",
+    ".##.",
+    ".##.",
+    ".##.",
+    ".##.",
+    ".##.",
+    "####",
+  ],
+  W: [
+    "##...##",
+    "##...##",
+    "##...##",
+    "##...##",
+    "##.#.##",
+    "##.#.##",
+    "#######",
+    "###.###",
+    ".##.##.",
+  ],
+  K: [
+    "##..##",
+    "##.##.",
+    "##.##.",
+    "####..",
+    "###...",
+    "####..",
+    "##.##.",
+    "##.##.",
+    "##..##",
+  ],
+};
+
+// Compact 7px-tall pixel glyphs for narrow terminals (width 48..75).
+const HERO_GLYPHS_7PX: Record<string, readonly string[]> = {
+  O: [".##.", "#..#", "#..#", "#..#", "#..#", "#..#", ".##."],
+  M: ["#...#", "##.##", "#.#.#", "#...#", "#...#", "#...#", "#...#"],
+  N: ["#..#", "##.#", "#.##", "#..#", "#..#", "#..#", "#..#"],
+  I: ["#", "#", "#", "#", "#", "#", "#"],
+  W: ["#...#", "#...#", "#...#", "#...#", "#.#.#", "##.##", "#...#"],
+  K: ["#..#", "#.#.", "##..", "##..", "#.#.", "#..#", "#..#"],
+};
+
+function composeWordmarkRows(
+  glyphs: Record<string, readonly string[]>,
+  kerning: readonly (readonly [string, number])[],
+  cursorWidth: number,
+  height: number,
+): string[] {
+  const rows = Array.from({ length: height }, () => "");
+  for (const [ch, gap] of kerning) {
+    const g = glyphs[ch]!;
+    const spacer = ".".repeat(gap);
+    for (let r = 0; r < height; r += 1) {
+      rows[r] = `${rows[r]}${g[r]}${spacer}`;
+    }
+  }
+  const curTop = "H".repeat(cursorWidth);
+  const curBody = "C".repeat(cursorWidth);
+  for (let r = 0; r < height; r += 1) {
+    rows[r] = `${rows[r]}${r === 0 ? curTop : curBody}`;
+  }
+  return rows;
+}
+
+const FULL_WORDMARK_9PX = composeWordmarkRows(
+  HERO_GLYPHS_9PX,
+  [
+    ["O", 1],
+    ["M", 1],
+    ["N", 1],
+    ["I", 1],
+    ["W", 1],
+    ["I", 1],
+    ["K", 1],
+    ["I", 2],
+  ],
+  2,
+  9,
+);
+
+const COMPACT_WORDMARK_7PX = composeWordmarkRows(
+  HERO_GLYPHS_7PX,
+  [
+    ["O", 1],
+    ["M", 1],
+    ["N", 1],
+    ["I", 1],
+    ["W", 1],
+    ["I", 1],
+    ["K", 1],
+    ["I", 1],
+  ],
+  1,
+  7,
+);
+
+function buildHeroPixelGrid(canvasWidth: number): string[][] {
+  const height = 10;
+  const grid: string[][] = Array.from({ length: height }, () => Array.from({ length: canvasWidth }, () => "."));
+
+  const stampBook = (sprite: readonly string[], x0: number): void => {
+    for (let y = 0; y < sprite.length && y < height; y += 1) {
+      const row = sprite[y]!;
+      for (let x = 0; x < row.length; x += 1) {
+        const ch = row[x]!;
+        if (ch !== "." && x0 + x >= 0 && x0 + x < canvasWidth) {
+          grid[y]![x0 + x] = ch;
+        }
+      }
+    }
+  };
+
+  const stampWordmark = (rows: readonly string[], x0: number, y0: number): void => {
+    const lastIdx = rows.length - 1;
+    for (let r = 0; r < rows.length; r += 1) {
+      const y = y0 + r;
+      if (y < 0 || y >= height) continue;
+      const line = rows[r]!;
+      for (let x = 0; x < line.length; x += 1) {
+        const destX = x0 + x;
+        if (destX < 0 || destX >= canvasWidth) continue;
+        const ch = line[x]!;
+        if (ch === "#") {
+          grid[y]![destX] = r === 0 ? "L" : r === lastIdx ? "B" : "F";
+        } else if (ch === "H" || ch === "C") {
+          grid[y]![destX] = ch;
+        }
+      }
+    }
+  };
+
+  const fullBookW = HERO_BOOK_13[0]!.length; // 13
+  const fullWordW = FULL_WORDMARK_9PX[0]!.length; // 56
+  if (canvasWidth >= fullBookW + 2 + fullWordW) {
+    const gap = canvasWidth >= fullBookW + 3 + fullWordW + 2 ? 3 : 2;
+    const totalW = fullBookW + gap + fullWordW;
+    const padLeft = Math.floor((canvasWidth - totalW) / 2);
+    stampBook(HERO_BOOK_13, padLeft);
+    stampWordmark(FULL_WORDMARK_9PX, padLeft + fullBookW + gap, 1);
+    return grid;
+  }
+
+  const compactBookW = HERO_BOOK_9[0]!.length; // 9
+  const compactWordW = COMPACT_WORDMARK_7PX[0]!.length; // 34
+  if (canvasWidth >= compactBookW + 2 + compactWordW) {
+    const gap = 2;
+    const totalW = compactBookW + gap + compactWordW;
+    const padLeft = Math.floor((canvasWidth - totalW) / 2);
+    stampBook(HERO_BOOK_9, padLeft);
+    stampWordmark(COMPACT_WORDMARK_7PX, padLeft + compactBookW + gap, 2);
+    return grid;
+  }
+
+  // Ultra-narrow fallback: center the iconic open book + 3-leaf sprout.
+  const sprite = canvasWidth >= fullBookW ? HERO_BOOK_13 : HERO_BOOK_9;
+  const padLeft = Math.max(0, Math.floor((canvasWidth - sprite[0]!.length) / 2));
+  stampBook(sprite, padLeft);
+  return grid;
+}
+
+function ansiFgSeq(code: string, trueColor: boolean): string {
+  const c = HERO_PALETTE[code] ?? HERO_PALETTE["."]!;
+  return trueColor ? `\x1b[38;2;${c.rgb[0]};${c.rgb[1]};${c.rgb[2]}m` : `\x1b[38;5;${c.c256}m`;
+}
+
+function ansiBgSeq(code: string, trueColor: boolean): string {
+  const c = HERO_PALETTE[code] ?? HERO_PALETTE["."]!;
+  return trueColor ? `\x1b[48;2;${c.rgb[0]};${c.rgb[1]};${c.rgb[2]}m` : `\x1b[48;5;${c.c256}m`;
+}
+
+function renderHalfBlockRows(grid: readonly (readonly string[])[]): string[] {
+  const colorOn = isColorEnabled();
+  const trueColor = colorOn && supportsTrueColor();
+  const width = grid[0]?.length ?? 0;
+  const rows: string[] = [];
+
+  for (let rowIdx = 0; rowIdx < grid.length; rowIdx += 2) {
+    const topRow = grid[rowIdx]!;
+    const botRow = grid[rowIdx + 1] ?? topRow;
+
+    if (!colorOn) {
+      let plain = "";
+      for (let x = 0; x < width; x += 1) {
+        const topFilled = topRow[x] !== ".";
+        const botFilled = botRow[x] !== ".";
+        plain += topFilled && botFilled ? "█" : topFilled ? "▀" : botFilled ? "▄" : " ";
+      }
+      rows.push(plain);
+      continue;
+    }
+
+    let line = "";
+    let curFg = "";
+    let curBg = "";
+
+    for (let x = 0; x < width; x += 1) {
+      const top = topRow[x] ?? ".";
+      const bot = botRow[x] ?? ".";
+
+      let glyph: string;
+      let wantFg = "";
+      let wantBg = "";
+
+      if (top === "." && bot === ".") {
+        glyph = " ";
+        wantBg = ".";
+      } else if (top === bot) {
+        glyph = "█";
+        wantFg = top;
+        wantBg = top;
+      } else if (top === ".") {
+        glyph = "▄";
+        wantFg = bot;
+        wantBg = ".";
+      } else {
+        glyph = "▀";
+        wantFg = top;
+        wantBg = bot;
+      }
+
+      if (wantFg && wantFg !== curFg) {
+        line += ansiFgSeq(wantFg, trueColor);
+        curFg = wantFg;
+      }
+      if (wantBg !== curBg) {
+        line += ansiBgSeq(wantBg, trueColor);
+        curBg = wantBg;
+      }
+      line += glyph;
+    }
+
+    line += "\x1b[0m";
+    rows.push(line);
+  }
+
+  return rows;
+}
+
 /**
- * Compact 4-line rounded brand banner with a deterministic 2-row pixel-book glyph
- * (strictly width-1 block elements `█▀▄` in terracotta + honey + sage).
+ * Compact 7-row pixel-art brand banner reusing the exact GitHub hero visual
+ * identity (open terracotta book + 3-leaf botanical sage sprout + 9px-tall
+ * proportional pixel OMNIWIKI + terracotta block cursor rendered in UTF-8
+ * half-blocks `▀▄█` with TrueColor / 256-color / NO_COLOR monochrome fallback).
  */
 export function renderBanner(opts: BannerOptions): string {
   const width = opts.width ?? defaultBoxWidth();
-  const innerWidth = Math.max(20, width - 4);
+  const innerWidth = Math.max(20, width - 2);
   const msg = getMessages(opts.lang);
 
-  // 2-row x 7-col deterministic pixel open-book icon (every glyph is strictly width 1)
-  const iconRow1 = `${theme.terracotta("█")}${theme.honey("▀▀")}${theme.terracotta("▄")}${theme.sage("▀▀")}${theme.terracotta("█")}`;
-  const iconRow2 = `${theme.terracotta("▀")}${theme.honey("▄▄")}${theme.terracotta("█")}${theme.sage("▄▄")}${theme.terracotta("▀")}`;
-
-  const badge = theme.muted(msg.langBadge);
-  const badgeW = displayWidth(badge);
-
   const brandBase = `${theme.terracotta(theme.bold("OmniWiki"))} ${theme.muted(`v${opts.version}`)}`;
-  const brand = opts.subtitle ? `${brandBase} ${theme.muted("·")} ${opts.subtitle}` : brandBase;
-  const leftPrefix1 = `${iconRow1}  `;
-  const prefixW = displayWidth(leftPrefix1);
+  const badge = theme.muted(msg.langBadge);
+  const fullTopTitle = opts.subtitle ? `${brandBase} ${theme.muted("·")} ${opts.subtitle}` : brandBase;
 
-  let row1: string;
-  const maxLeftForBadge = innerWidth - prefixW - badgeW - 2;
-  if (maxLeftForBadge >= 12) {
-    const fittedBrand = truncateWidth(brand, maxLeftForBadge);
-    const gap = Math.max(1, innerWidth - prefixW - displayWidth(fittedBrand) - badgeW);
-    row1 = `${leftPrefix1}${fittedBrand}${" ".repeat(gap)}${badge}`;
-  } else {
-    row1 = truncateWidth(`${leftPrefix1}${brand}`, innerWidth);
-  }
+  const fullTopFitsWithBadge =
+    2 + displayWidth(` ${fullTopTitle} `) + 1 + displayWidth(` ${badge} `) + 2 <= width;
 
-  const secondText = opts.statusLine ?? theme.muted(msg.app.tagline);
-  const row2 = `${iconRow2}  ${truncateWidth(secondText, Math.max(1, innerWidth - prefixW))}`;
+  const topTitle = fullTopFitsWithBadge ? fullTopTitle : brandBase;
+  const footerLeft = opts.statusLine
+    ? theme.terracotta(theme.bold(opts.statusLine))
+    : theme.muted(fullTopFitsWithBadge ? msg.app.tagline : opts.subtitle || msg.app.tagline);
+  const footerRight = opts.statusLine ? theme.muted(msg.app.tagline) : undefined;
 
-  return drawBox([row1, row2], {
+  const pixelGrid = buildHeroPixelGrid(innerWidth);
+  const pixelRows = renderHalfBlockRows(pixelGrid);
+
+  return drawBox(pixelRows, {
     width,
     borderColor: theme.terracotta,
-    paddingX: 1,
+    paddingX: 0,
+    title: topTitle,
+    subtitle: badge,
+    footer: footerLeft,
+    footerRight,
   });
 }
 
@@ -960,7 +1327,7 @@ export async function tuiSelect<T>(opts: TuiSelectOptions<T>): Promise<TuiSelect
     for (let i = start; i < end; i += 1) {
       const opt = options[i]!;
       const active = i === cursor;
-      const pointer = active ? theme.terracotta(theme.bold("❯")) : " ";
+      const pointer = active ? theme.terracotta(theme.bold("▸")) : " ";
       const numPart = showNumbers ? (active ? theme.terracotta(`${i + 1}. `) : theme.muted(`${i + 1}. `)) : "";
 
       const badgeText = opt.badge ? ` ${theme.honey(`[${opt.badge}]`)}` : "";
@@ -992,7 +1359,8 @@ export async function tuiSelect<T>(opts: TuiSelectOptions<T>): Promise<TuiSelect
     const footerHint = opts.hint ?? msg.shortcuts.select;
     out.push(`  ${theme.muted(truncateWidth(footerHint, maxLineW - 2))}`);
 
-    process.stdout.write(`${CLEAR_SCREEN}${out.join("\n")}\n`);
+    const renderedRows = out.reduce((acc, part) => acc + countRenderedLines(part), 0);
+    process.stdout.write(`${CLEAR_SCREEN}${out.join("\n")}${renderedRows < rows ? "\n" : ""}`);
   };
 
   return withRawTerminal(async () => {
@@ -1087,7 +1455,7 @@ export type TuiMultiSelectResult<T> =
   | { kind: "cancel"; reason: "escape" | "ctrl_c" };
 
 /**
- * Crisp checkbox multi-select (`[✓]` / `[ ]`) supporting ↑/↓, j/k, Space toggle,
+ * Crisp checkbox multi-select (`[■]` / `[ ]`) supporting ↑/↓, j/k, Space toggle,
  * `a` toggle all, Enter confirm, Esc/q back, and custom shortcuts (preserving selection).
  */
 export async function tuiMultiSelect<T>(opts: TuiMultiSelectOptions<T>): Promise<TuiMultiSelectResult<T>> {
@@ -1144,8 +1512,8 @@ export async function tuiMultiSelect<T>(opts: TuiMultiSelectOptions<T>): Promise
       const opt = options[i]!;
       const active = i === cursor;
       const checked = selected.has(opt.value);
-      const pointer = active ? theme.terracotta(theme.bold("❯")) : " ";
-      const box = checked ? theme.sage("[✓]") : theme.muted("[ ]");
+      const pointer = active ? theme.terracotta(theme.bold("▸")) : " ";
+      const box = checked ? theme.sage("[■]") : theme.muted("[ ]");
 
       const badgeText = opt.badge ? ` ${theme.honey(`[${opt.badge}]`)}` : "";
       const rawLabelWithBadge = `${opt.label}${opt.badge ? ` [${opt.badge}]` : ""}`;
@@ -1155,7 +1523,7 @@ export async function tuiMultiSelect<T>(opts: TuiMultiSelectOptions<T>): Promise
           ? `${theme.bold(opt.label)}${badgeText}`
           : `${opt.label}${badgeText}`;
 
-      const prefixCols = 8; // "  ❯ [✓] "
+      const prefixCols = 8; // "  ▸ [■] "
       const labelPadding = Math.max(0, maxLabelCol - displayWidth(rawLabelWithBadge));
       const hintBudget = maxLineW - prefixCols - Math.max(maxLabelCol, displayWidth(rawLabelWithBadge)) - 2;
 
@@ -1178,7 +1546,8 @@ export async function tuiMultiSelect<T>(opts: TuiMultiSelectOptions<T>): Promise
     const footerHint = opts.hint ?? msg.shortcuts.multiSelect;
     out.push(`  ${theme.muted(truncateWidth(footerHint, maxLineW - 2))}`);
 
-    process.stdout.write(`${CLEAR_SCREEN}${out.join("\n")}\n`);
+    const renderedRows = out.reduce((acc, part) => acc + countRenderedLines(part), 0);
+    process.stdout.write(`${CLEAR_SCREEN}${out.join("\n")}${renderedRows < rows ? "\n" : ""}`);
   };
 
   return withRawTerminal(async () => {
@@ -1316,7 +1685,7 @@ export async function tuiTextInput(opts: TuiTextInputOptions): Promise<TuiTextIn
     out.push(inputBox);
 
     if (errorText) {
-      out.push(`  ${theme.coral(`✗ ${truncateWidth(errorText, maxLineW - 4)}`)}`);
+      out.push(`  ${theme.coral(`× ${truncateWidth(errorText, maxLineW - 4)}`)}`);
     } else {
       out.push("");
     }
@@ -1324,7 +1693,9 @@ export async function tuiTextInput(opts: TuiTextInputOptions): Promise<TuiTextIn
     const footerHint = opts.hint ?? msg.shortcuts.textInput;
     out.push(`  ${theme.muted(truncateWidth(footerHint, maxLineW - 2))}`);
 
-    process.stdout.write(`${CLEAR_SCREEN}${out.join("\n")}\n`);
+    const { rows } = getTerminalSize();
+    const renderedRows = out.reduce((acc, part) => acc + countRenderedLines(part), 0);
+    process.stdout.write(`${CLEAR_SCREEN}${out.join("\n")}${renderedRows < rows ? "\n" : ""}`);
   };
 
   return withRawTerminal(async () => {
@@ -1496,7 +1867,9 @@ export async function tuiPager(opts: TuiPagerOptions): Promise<TuiPagerResult> {
     const footerHint = opts.hint ?? (actions.length > 0 ? msg.shortcuts.pagerWithActions : msg.shortcuts.pager);
     out.push(`  ${theme.muted(truncateWidth(footerHint, maxLineW - 2))}`);
 
-    process.stdout.write(`${CLEAR_SCREEN}${out.join("\n")}\n`);
+    const { rows } = getTerminalSize();
+    const renderedRows = out.reduce((acc, part) => acc + countRenderedLines(part), 0);
+    process.stdout.write(`${CLEAR_SCREEN}${out.join("\n")}${renderedRows < rows ? "\n" : ""}`);
   };
 
   return withRawTerminal(async () => {

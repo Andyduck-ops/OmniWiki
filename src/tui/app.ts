@@ -171,12 +171,47 @@ async function detectExistingHarnesses(root: string): Promise<Set<HarnessId>> {
   return found;
 }
 
+const HARNESS_SHORT_LABELS: Record<HarnessId, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  cursor: "Cursor",
+  antigravity: "AGY",
+  omp: "OMP",
+};
+
 function formatHarnessesList(harnesses: readonly HarnessId[], msg: TuiMessages, compactAll = false): string {
   if (harnesses.length === 0) return msg.dashboard.harnessesNone;
   if (compactAll && harnesses.length === ALL_HARNESSES.length) {
     return msg.lang === "zh" ? `全部 ${harnesses.length} 个工具` : `all ${harnesses.length} tools`;
   }
   return harnesses.map((id) => msg.harnesses[id].label).join(" · ");
+}
+
+function formatHarnessesForStatus(
+  harnesses: readonly HarnessId[],
+  msg: TuiMessages,
+  maxCols: number,
+): string {
+  if (harnesses.length === 0) return msg.dashboard.harnessesNone;
+  const full = harnesses.map((id) => msg.harnesses[id].label).join(" · ");
+  if (displayWidth(full) <= maxCols) return full;
+  if (harnesses.length === ALL_HARNESSES.length) {
+    return msg.lang === "zh" ? `全部 ${harnesses.length} 个工具` : `all ${harnesses.length} tools`;
+  }
+  const compact = harnesses.map((id) => HARNESS_SHORT_LABELS[id]).join(" · ");
+  if (displayWidth(compact) <= maxCols) return compact;
+  return msg.lang === "zh" ? `${harnesses.length} 个工具` : `${harnesses.length} tools`;
+}
+
+function joinTwoColumns(left: string, right: string, innerWidth: number): string {
+  const gap = innerWidth - displayWidth(left) - displayWidth(right);
+  if (gap >= 2) {
+    return `${left}${" ".repeat(gap)}${right}`;
+  }
+  if (gap === 1) {
+    return `${left} ${right}`;
+  }
+  return `${left}  ${right}`;
 }
 
 function makeBanner(lang: UiLang, statusLine?: string): string {
@@ -360,21 +395,31 @@ function formatHealthBadge(doctor: DoctorReport, msg: TuiMessages): string {
 
 function renderDashboardHeader(snapshot: DashboardSnapshot, lang: UiLang): string {
   const msg = getMessages(lang);
+  const boxW = defaultBoxWidth();
+  const innerW = Math.max(20, boxW - 4);
   const banner = makeBanner(lang);
   const healthBadge = formatHealthBadge(snapshot.doctor, msg);
-  const harnessesText = formatHarnessesList(snapshot.config?.harnesses ?? [], msg);
-  const budgetBar = renderBudgetBar(snapshot.workingSetUsed, WIKI_BUDGETS.workingSetChars, 14);
+  const budgetBar = renderBudgetBar(snapshot.workingSetUsed, WIKI_BUDGETS.workingSetChars, 10);
 
-  const row1 =
+  const left1 =
     `${theme.muted(msg.dashboard.projectLabel)} ${theme.bold(snapshot.projectName)}` +
-    `   ${theme.muted(msg.dashboard.wikiDirLabel)} ${snapshot.wikiDir}/` +
-    `   ${theme.muted(msg.dashboard.healthLabel)} ${healthBadge}`;
-  const row2 = `${theme.muted(msg.dashboard.statsLabel)} ${msg.dashboard.statsValue(snapshot.activeNodes, snapshot.directories)}`;
-  const row3 = `${theme.muted(msg.dashboard.harnessesLabel)} ${harnessesText}`;
-  const row4 = `${theme.muted(msg.dashboard.budgetLabel)} ${budgetBar}`;
+    ` ${theme.muted("·")} ${snapshot.wikiDir}/`;
+  const right1 = msg.dashboard.statsValue(snapshot.activeNodes, snapshot.directories);
+  const row1 = joinTwoColumns(left1, right1, innerW);
 
-  const statusBox = drawBox([row1, row2, row3, row4], {
+  const right2 = `${theme.muted(msg.dashboard.budgetLabel)} ${budgetBar}`;
+  const maxHarnessCols = Math.max(
+    10,
+    innerW - displayWidth(right2) - displayWidth(msg.dashboard.harnessesLabel) - 3,
+  );
+  const harnessesText = formatHarnessesForStatus(snapshot.config?.harnesses ?? [], msg, maxHarnessCols);
+  const left2 = `${theme.muted(msg.dashboard.harnessesLabel)} ${harnessesText}`;
+  const row2 = joinTwoColumns(left2, right2, innerW);
+
+  const statusBox = drawBox([row1, row2], {
     title: msg.dashboard.statusTitle,
+    subtitle: healthBadge,
+    width: boxW,
     borderColor: theme.border,
     paddingX: 1,
   });
@@ -744,7 +789,7 @@ async function runCompileScreen(
     const lines: string[] = [];
 
     if (!applied) {
-      lines.push(`  ${theme.coral(`✗ ${msg.compile.lockFailed(lockError ?? "unknown")}`)}`);
+      lines.push(`  ${theme.coral(`× ${msg.compile.lockFailed(lockError ?? "unknown")}`)}`);
     } else {
       lines.push(
         `  ${theme.sage(
@@ -837,7 +882,7 @@ async function runDoctorScreen(
     const statusIcon = (status: DoctorStatus): string => {
       if (status === "ok") return theme.sage("✓");
       if (status === "warn") return theme.honey("!");
-      return theme.coral("✗");
+      return theme.coral("×");
     };
 
     const lines: string[] = [];

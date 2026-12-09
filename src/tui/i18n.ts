@@ -271,23 +271,23 @@ const ZH_MESSAGES: TuiMessages = {
   },
   presets: {
     engineering: {
-      label: "💻 软件开发",
+      label: "[DEV] 软件开发",
       hint: "规格 · 决策 · 架构 · 避坑 · 任务",
     },
     research: {
-      label: "🔬 科研 / 大项目冲刺",
+      label: "[LAB] 科研 / 大项目冲刺",
       hint: "排期总表 · 汇报 · 实验 · 决策 · 避坑",
     },
     minimal: {
-      label: "🚀 极简起步",
+      label: "[MIN] 极简起步",
       hint: "只要 wiki/ 根目录，零预设文件夹，随用随长",
     },
     full: {
-      label: "📦 全家桶",
+      label: "[ALL] 全家桶",
       hint: "全部 8 个模板目录一次配齐",
     },
     custom: {
-      label: "🧩 自己挑选目录",
+      label: "[ + ] 自己挑选目录",
       hint: "按需自由勾选",
     },
   },
@@ -522,23 +522,23 @@ const EN_MESSAGES: TuiMessages = {
   },
   presets: {
     engineering: {
-      label: "💻 Software Dev",
+      label: "[DEV] Software Dev",
       hint: "Specs · Decisions · Arch · Pitfalls · Tasks",
     },
     research: {
-      label: "🔬 Research / Sprint",
+      label: "[LAB] Research / Sprint",
       hint: "Timeline · Reports · Experiments · Decisions",
     },
     minimal: {
-      label: "🚀 Minimal Start",
+      label: "[MIN] Minimal Start",
       hint: "Flat wiki/ root only — grow folders as needed",
     },
     full: {
-      label: "📦 Full Suite",
+      label: "[ALL] Full Suite",
       hint: "All 8 starter folders ready out of the box",
     },
     custom: {
-      label: "🧩 Pick Folders",
+      label: "[ + ] Pick Folders",
       hint: "Choose any combination of the 8 folders",
     },
   },
