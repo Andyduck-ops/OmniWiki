@@ -290,7 +290,7 @@ omniwiki sync --harnesses claude,codex
 
 | 预算项 | 上限 | 用途 |
 | :--- | :---: | :--- |
-| **`workingSetChars`** | `7,200` 字符 | `<wiki-working-set>` 总上限（叠加约 2 KB 操作规则后仍稳低于 Claude Code 的 10,000 字符 `SessionStart` 预览截断线） |
+| **`workingSetChars`** | `7,200` 字符 | `<wiki-working-set>` 总上限（叠加约 2.5 KB 操作规则后仍稳低于 Claude Code 的 10,000 字符 `SessionStart` 预览截断线） |
 | **`pinnedChars`** | `2,000` 字符 | `## Wiki Brief (verified invariants)` 上限 |
 | **`continuityChars` / `continuityLines`** | `700` 字符 / `20` 行 | `## Continuity (_recent.md)` 上限 |
 | **`rootIndexChars`** | `4,400` 字符 | `## Root routing index` 上限 |

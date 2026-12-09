@@ -4,6 +4,22 @@ All notable changes to **OmniWiki** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-09
+
+### Added
+
+- **Bilingual (`中文` / `English`) interactive pixel-art TUI launched directly via bare `omniwiki` (`src/tui/`)**:
+  - True-color half-block pixel-art book + `OMNIWIKI` banner unified with the GitHub hero banner (`NO_COLOR` monochrome fallback, exact terminal width alignment, and zero pictographic emojis across all screens and messages).
+  - 2-step setup wizard for uninitialized repositories (defaults silently to `wiki/`, press `D` for a custom directory; starter scene or custom folder selection; auto-detected AI harness picker; ready-to-use summary card).
+  - Live dashboard for initialized repositories showing project health, active doc/folder counts, configured AI tools, and live Working Set budget bar (`used / 7,200`), with one-key `[F]` Doctor auto-fix, Wiki folder/doc/template browser, Working Set preview, and instant `L` language switch (persisted to `.omniwiki.json`).
+  - Non-TTY / CI safe: bare `omniwiki` prints help and exits `0` immediately without raw-mode side effects when stdin/stdout is not a TTY.
+
+### Changed
+
+- **Proactive context maintenance rule in `omniwiki context` (`src/content/rules.ts`, `skills/`)**:
+  - Replaced the passive `Active collaboration (no nagging)` rule with **Context maintenance (proactive on real work, silent on trivial Q&A)**: after real work completes (code/feature/fix/experiment/milestone step, verified root-cause pitfall, or user-settled decision), agents proactively append 1–2 lines to `<wikiDir>/_recent.md`, update affected active `timeline/`/`tasks/` cards, record clearly durable decisions/pitfalls via `_template.md` (with `sources:`), and run `omniwiki compile` — noting updates in one short line instead of asking permission for routine maintenance, while staying silent on trivial Q&A / read-only lookups.
+  - Aligned `AGENTS.md` / `CLAUDE.md` / Cursor snippet and canonical `omniwiki` / `omniwiki-work` skills with the updated rule while keeping operating rules + `7,200`-char Working Set safely under `10,000` chars.
+
 ## [0.1.0] - 2026-12-08
 
 Initial public release of **OmniWiki: Context-Driven Work**.

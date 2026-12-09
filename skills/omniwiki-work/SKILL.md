@@ -25,7 +25,7 @@ Drive non-trivial engineering, research, or project work directly from `wiki/` �
 3. **Execute & verify against ground truth**:
    - Define or run concrete, executable verification commands (tests, checks, checksums, reproducible scripts) — never treat prose summaries as proof.
    - For high-consequence changes, run an independent review or cross-check before marking done.
-4. **Close the context loop**:
-   - Append 1–2 concise lines to `wiki/_recent.md` (where work stopped and the next step; compiler keeps the last 20 lines).
-   - Update active `timeline/` cards or `reports/` briefs if present, and distill any durable decision or pitfall into the matching `wiki/<dir>/` (or retire completed tasks with `status: archived`).
-   - Run `omniwiki compile` to refresh all `index.md` maps and archive retired nodes to `.inactive/`.
+4. **Close the context loop (proactively after real work)**:
+   - Append 1–2 concise lines to `wiki/_recent.md` (what completed and the next step; compiler keeps the last 20 lines).
+   - Update affected active `timeline/`/`tasks/` cards or `reports/` briefs if present, record clearly durable decisions or verified pitfalls in the matching `wiki/<dir>/` using its `_template.md` (with `sources:`), and retire completed tasks with `status: archived`.
+   - Run `omniwiki compile` to refresh `index.md` maps and archive retired nodes to `.inactive/`, then note what was updated in one short line instead of asking permission for routine maintenance (ask only when durability or folder placement is genuinely ambiguous).

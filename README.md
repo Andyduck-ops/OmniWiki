@@ -290,7 +290,7 @@ Otherwise `omniwiki compile` emits `pin_rejected` and keeps the node out of `Wik
 
 | Budget | Limit | Role |
 | :--- | :---: | :--- |
-| **`workingSetChars`** | `7,200` chars | Hard ceiling for `<wiki-working-set>` (paired with ~2 KB operating rules to stay safely under Claude Code's 10,000-char `SessionStart` preview cap) |
+| **`workingSetChars`** | `7,200` chars | Hard ceiling for `<wiki-working-set>` (paired with ~2.5 KB operating rules to stay safely under Claude Code's 10,000-char `SessionStart` preview cap) |
 | **`pinnedChars`** | `2,000` chars | Maximum size of `## Wiki Brief (verified invariants)` |
 | **`continuityChars` / `continuityLines`** | `700` chars / `20` lines | Maximum size of `## Continuity (_recent.md)` |
 | **`rootIndexChars`** | `4,400` chars | Maximum size of `## Root routing index` |

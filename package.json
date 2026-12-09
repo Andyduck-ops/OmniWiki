@@ -1,6 +1,6 @@
 {
   "name": "omniwiki",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "OmniWiki: Context-Driven Work — scaffolded, zero-token compiled fractal project wiki for humans and AI agents.",
   "type": "module",
   "main": "dist/index.js",

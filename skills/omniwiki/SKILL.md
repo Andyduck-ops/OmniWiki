@@ -32,9 +32,9 @@ The compiler recognizes only four mechanical conventions: `index.md` (auto-compi
 ## Workflow
 
 1. **Inspect silently first**: read `wiki/index.md`, relevant `<dir>/index.md`, and any `_template.md` before asking or writing.
-2. **Route or draft up front**:
+2. **Route, distill, or reorganize directly**:
    - For execution requests, hand off directly into `omniwiki-work` with the relevant `wiki/<dir>/` nodes already identified.
-   - For reorganization, draft the folder split, two-way `description` fields, and node moves up front; only raise a choice if placement is genuinely ambiguous.
+   - For routine distillation (`wiki/_recent.md`, active `timeline/`/`tasks/` cards, clearly durable decisions/pitfalls) or folder reorganization (folder splits, two-way `description` fields, node moves), act directly and note what changed in one short line; ask only when durability or folder placement is genuinely ambiguous.
 3. **Write cleanly & compile**:
    - Follow the target folder's `_template.md` (omit optional sections that add no signal instead of padding with filler).
    - Give every node YAML frontmatter with `title`, one-line routing `description`, `type`, `status: active`, and `sources`.

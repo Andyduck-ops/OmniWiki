@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { access, chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -41,6 +42,9 @@ import {
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const CLI_BIN = join(REPO_ROOT, "bin/omniwiki.js");
+const PKG_VERSION = (
+  JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as { version: string }
+).version;
 
 async function withTempDir(fn: (dir: string) => Promise<void>, prefix = "omniwiki-test-"): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), prefix));
@@ -766,6 +770,33 @@ test("Working Set strictly obeys rootIndexChars and workingSetChars budgets and 
   assert.ok(combinedCeiling < 10_000, `Expected combinedCeiling < 10000, got ${combinedCeiling}`);
 });
 
+test("buildWikiOperatingRules stays under 2,600 chars with proactive maintenance on real work and silence on trivial Q&A", () => {
+  for (const wikiDir of ["wiki", "docs/wiki"]) {
+    const rules = buildWikiOperatingRules(wikiDir);
+    assert.ok(
+      rules.length < 2_600,
+      `Expected buildWikiOperatingRules(${JSON.stringify(wikiDir)}) < 2600 chars, got ${rules.length}`,
+    );
+    assert.ok(
+      rules.length + 2 + WIKI_BUDGETS.workingSetChars < 9_802,
+      `Expected rules (${rules.length}) + max Working Set (${WIKI_BUDGETS.workingSetChars}) safely under 10,000`,
+    );
+
+    assert.match(rules, /Context maintenance \(proactive on real work, silent on trivial Q&A\)/);
+    assert.doesNotMatch(rules, /Active collaboration \(no nagging\)/);
+    assert.match(rules, new RegExp(`proactively append 1–2 lines to \`${wikiDir}/_recent\\.md\``));
+    assert.match(rules, /`timeline\/`\/`tasks\/` cards/);
+    assert.match(rules, /`_template\.md` \(with `sources:`\)/);
+    assert.match(rules, /run `omniwiki compile`/);
+    assert.match(rules, /instead of asking permission for routine maintenance/);
+    assert.match(rules, /\[Wiki maintenance hint\][\s\S]*\/omniwiki/);
+    assert.match(
+      rules,
+      new RegExp(`Trivial Q&A / read-only lookups\\*\\*: stay silent about \`${wikiDir}/\` — do not nag`),
+    );
+  }
+});
+
 test(
   "generated hooks execute via local node_modules/.bin/omniwiki when omniwiki is absent from PATH",
   { skip: process.platform === "win32" },
@@ -1397,7 +1428,7 @@ test("subprocess CLI handles init --cwd ., custom --wiki-dir docs/wiki, Cursor r
     assert.ok(cursorRule.includes(buildAgentsSnippetBody("docs/wiki")));
     assert.doesNotMatch(cursorRule, /<!-- omniwiki:start -->/);
     assert.doesNotMatch(cursorRule, /# OmniWiki: Context-Driven Work/);
-    assert.doesNotMatch(cursorRule, /Active collaboration \(no nagging\)/);
+    assert.doesNotMatch(cursorRule, /Context maintenance \(proactive on real work/);
     assert.ok(
       cursorRule.length < buildWikiOperatingRules("docs/wiki").length,
       `Expected concise Cursor rule (< operating rules ${buildWikiOperatingRules("docs/wiki").length}), got ${cursorRule.length}`,
@@ -2119,7 +2150,7 @@ test("TUI layout primitives (displayWidth, truncateWidth, padRight, drawBox, ren
     ["en", "Shared Project Wiki for AI", 76],
     ["zh", "人与 AI 共享的项目知识库", 52],
   ] as const) {
-    const banner = renderBanner({ version: "0.1.0", subtitle, lang, width });
+    const banner = renderBanner({ version: PKG_VERSION, subtitle, lang, width });
     const rows = banner.split("\n");
     assert.equal(rows.length, 7);
     for (const row of rows) {
@@ -2233,7 +2264,7 @@ test("renderBanner renders half-block pixel art for the book+sprout and OMNIWIKI
 
     for (const c of cases) {
       const banner = renderBanner({
-        version: "0.1.0",
+        version: PKG_VERSION,
         subtitle: c.subtitle,
         lang: c.lang,
         statusLine: c.statusLine,
@@ -2301,7 +2332,7 @@ test("renderBanner renders half-block pixel art for the book+sprout and OMNIWIKI
     // 2. NO_COLOR monochrome half-block fallback preserves 7 rows, exact width, and full pixel silhouette with zero ANSI.
     process.env.NO_COLOR = "1";
     const monoBanner = renderBanner({
-      version: "0.1.0",
+      version: PKG_VERSION,
       subtitle: "Shared Project Wiki for AI",
       lang: "en",
       width: 76,
