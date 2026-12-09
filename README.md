@@ -99,19 +99,20 @@ Want only the `/omniwiki` and `omniwiki-work` skills standalone? Install directl
 npx skills add Andyduck-ops/OmniWiki
 ```
 
-### 2. Initialize your project wiki
+### 2. Launch the interactive TUI (zero subcommands to memorize)
 
 ```bash
 cd <your-project>
-omniwiki init
+omniwiki
 ```
 
-Interactive `omniwiki init` prompts for:
-1. Wiki root directory (default: `wiki/`)
-2. Starter pack (`minimal`, `engineering`, `research`, `full`) or **Custom** module selection
-3. Target AI harnesses (`claude`, `codex`, `cursor`, `antigravity`, `omp`)
+Bare **`omniwiki`** opens the interactive bilingual (**English / 中文**) TUI directly in your terminal — press **`L`** on any screen to toggle language live (auto-detected on first launch and saved to `.omniwiki.json`):
 
-Or run non-interactively:
+- **New repo → 2-step setup wizard**: silently defaults to `wiki/` (press **`D`** only if you want a custom folder), pick a starter scene (`Software Dev`, `Research / Sprint`, `Minimal Start`, `Full Suite`, or `Pick Folders`), confirm your auto-detected AI tools, and finish with a ready-to-use summary card.
+- **Initialized repo → live dashboard**: inspect project health, active doc counts, configured AI tools, and your live Working Set budget bar (`used / 7,200`), then compile indexes, run **Health Check (with 1-key `[F]` Auto-Fix)**, browse docs & templates, add folders, configure AI harnesses, or preview `<wiki-working-set>` in one place.
+- **CI / non-TTY safe**: when piped or run without a TTY, bare `omniwiki` prints help and exits `0`.
+
+Prefer scripted / non-interactive commands? Every CLI subcommand works directly too:
 
 ```bash
 omniwiki init --preset engineering --harnesses claude,codex,cursor,antigravity,omp --yes
@@ -190,7 +191,7 @@ At session start, your harness hook invokes `omniwiki context --format <harness>
 
 ## Starter Packs & 8 Composable Modules
 
-Choose a starter pack via `--preset <id>`, pick **Custom** in interactive `omniwiki init`, or pass `--modules <a,b,...>` non-interactively. Add modules at any time with `omniwiki add <module...>`.
+Choose a starter scene or **Pick Folders** in the interactive `omniwiki` TUI, pass `--preset <id>` or `--modules <a,b,...>` non-interactively, and add folders anytime from the Dashboard (**Add Template Folders**) or with `omniwiki add <module...>`.
 
 | `--preset` Value | Included Modules | Best For |
 | :--- | :--- | :--- |
@@ -199,7 +200,7 @@ Choose a starter pack via `--preset <id>`, pick **Custom** in interactive `omniw
 | **`research`** | `timeline`, `reports`, `experiments`, `decisions`, `knowhow` | Research sprints, papers, and multi-resource campaigns |
 | **`full`** | All 8 modules | Large cross-functional engineering & research programs |
 
-> **Note on custom module sets:** There is no `--preset custom` CLI flag. Select **Custom** (or customize any preset) interactively during `omniwiki init`, or pass `--modules timeline,decisions,knowhow --yes` non-interactively. Custom selections and subsequent `omniwiki add` updates record `"preset": "custom"` in `.omniwiki.json`.
+> **Note on custom module sets:** There is no `--preset custom` CLI flag. Choose **Pick Folders** in the interactive `omniwiki` wizard (or add folders anytime via the Dashboard / `omniwiki add`), or pass `--modules timeline,decisions,knowhow --yes` non-interactively. Custom selections and subsequent module additions record `"preset": "custom"` in `.omniwiki.json`.
 
 ### The 8 Modules
 
@@ -239,7 +240,8 @@ All commands match `omniwiki --help`:
 
 | Command | Options | Purpose |
 | :--- | :--- | :--- |
-| `omniwiki init` | `--preset <minimal\|engineering\|research\|full>`, `--modules <a,b,...>`, `--harnesses <list\|all\|none>`, `-y, --yes` | Initialize `wiki/` with a starter pack or custom modules and sync selected harness adapters |
+| `omniwiki` | `--lang <zh\|en>` | Launch interactive bilingual TUI (2-step setup wizard in new repos, live dashboard in existing repos; prints help in non-TTY) |
+| `omniwiki init` | `--preset <minimal\|engineering\|research\|full>`, `--modules <a,b,...>`, `--harnesses <list\|all\|none>`, `--lang <zh\|en>`, `-y, --yes` | Initialize `wiki/` with the 2-step TUI wizard (interactive) or a starter pack / custom modules non-interactively and sync selected harness adapters |
 | `omniwiki add <module...>` | *(global options)* | Add one or more template modules to an existing `wiki/` (accepts space- or comma-separated IDs) |
 | `omniwiki compile` | `--check`, `--json` | Deterministically compile `index.md`, `>10 KB` outlines, `_recent.md` trimming, and `.inactive/` archiving (`0` tokens); `--check` exits `1` on pending writes, moves, or diagnostics |
 | `omniwiki context` | `--format <plain\|claude\|codex\|cursor\|antigravity>`, `--no-compile` | Emit operating rules + compiled `<wiki-working-set>` for a harness hook (`plain` by default; `--no-compile` scans read-only) |

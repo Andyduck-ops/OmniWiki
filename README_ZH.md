@@ -99,19 +99,20 @@ npm install -g omniwiki
 npx skills add Andyduck-ops/OmniWiki
 ```
 
-### 2. 初始化项目 Wiki
+### 2. 直接输入 `omniwiki` 启动交互工作台（零子命令记忆负担）
 
 ```bash
 cd <your-project>
-omniwiki init
+omniwiki
 ```
 
-交互式 `omniwiki init` 会依次引导你确认：
-1. Wiki 根目录（默认 `wiki/`）
-2. **起步包**（`minimal` / `engineering` / `research` / `full`）或 **Custom** 自选模块
-3. 需要同步薄适配器的 **AI Harness**（`claude`、`codex`、`cursor`、`antigravity`、`omp`）
+直接运行 **`omniwiki`** 即可启动**中英双语交互式 TUI**（中文环境自动默认中文，任意界面按 **`L`** 随时切换中 / 英文并保存到 `.omniwiki.json`）：
 
-也可以直接非交互初始化：
+- **新项目 → 2 步极简向导**：默认静默建在 `wiki/`（需要改目录时按 **`D`** 即可），第 1 步选项目场景（软件开发 / 科研大项目冲刺 / 极简起步 / 全家桶 / 自己挑选目录），第 2 步确认已自动检测到的 AI 工具，自动完成脚手架、适配器同步、索引编译与体检。
+- **已初始化项目 → 实时管理面板**：顶部一目了然展示项目状态、健康度、活跃文档/目录数与开局上下文预算条（`已用 / 7,200`），方向键即可完成**刷新编译索引**、**项目体检（支持 `[F]` 一键修复）**、**浏览 Wiki 文档与模板**、**添加模板目录**、**配置 AI 工具**以及**预览 `<wiki-working-set>`**。
+- **CI / 管道安全**：在非交互终端（non-TTY）下运行 `omniwiki` 会直接打印帮助信息并退出 `0`，绝不卡住脚本。
+
+也可以继续使用所有非交互命令行子命令（适合脚本与 CI）：
 
 ```bash
 omniwiki init --preset engineering --harnesses claude,codex,cursor,antigravity,omp --yes
@@ -190,7 +191,7 @@ OmniWiki doctor (/path/to/OmniWiki, wiki: wiki/)
 
 ## 起步包与 8 个可组合模块
 
-可以通过 `--preset <id>` 选择起步包，在交互式 `omniwiki init` 里选择 **Custom**（或微调任意起步包），或在非交互模式下直接传 `--modules <a,b,...>`。后续随时可以用 `omniwiki add <module...>` 追加模块。
+在交互式 `omniwiki` 工作台里可直接选择起步场景或 **自己挑选目录**，非交互模式可传 `--preset <id>` 或 `--modules <a,b,...>`；后续随时可以在管理面板（**添加模板目录**）或通过 `omniwiki add <module...>` 追加模块。
 
 | `--preset` 取值 | 包含模块 | 适用场景 |
 | :--- | :--- | :--- |
@@ -199,7 +200,7 @@ OmniWiki doctor (/path/to/OmniWiki, wiki: wiki/)
 | **`research`** | `timeline`、`reports`、`experiments`、`decisions`、`knowhow` | 长程科研攻坚、论文实验与多资源并行战役 |
 | **`full`** | 全部 8 个模块 | 跨职能大型工程与研究项目 |
 
-> **关于自定义模块组合**：命令行没有 `--preset custom` 参数。交互式运行 `omniwiki init` 时可直接选择 **Custom**（或对已有起步包做加减），非交互模式则传入 `--modules timeline,decisions,knowhow --yes`。自定义组合以及通过 `omniwiki add` 偏离起步包后，`.omniwiki.json` 会如实记录 `"preset": "custom"`。
+> **关于自定义模块组合**：命令行没有 `--preset custom` 参数。交互式运行 `omniwiki` 时可在向导中直接选择 **自己挑选目录**（或随时在管理面板 / 通过 `omniwiki add` 追加目录），非交互模式则传入 `--modules timeline,decisions,knowhow --yes`。自定义组合以及后续追加目录偏离起步包后，`.omniwiki.json` 会如实记录 `"preset": "custom"`。
 
 ### 8 个可组合模块
 
@@ -239,7 +240,8 @@ OmniWiki 只维护**一份**规范操作契约（`src/content/rules.ts`）和**�
 
 | 命令 | 选项 | 作用 |
 | :--- | :--- | :--- |
-| `omniwiki init` | `--preset <minimal\|engineering\|research\|full>`、`--modules <a,b,...>`、`--harnesses <list\|all\|none>`、`-y, --yes` | 按起步包或自选模块初始化 `wiki/` 并同步已选 Harness 适配器 |
+| `omniwiki` | `--lang <zh\|en>` | 启动中英双语交互式 TUI（新项目自动进入 2 步初始化向导，已有项目进入实时管理面板；非交互终端下安全输出帮助） |
+| `omniwiki init` | `--preset <minimal\|engineering\|research\|full>`、`--modules <a,b,...>`、`--harnesses <list\|all\|none>`、`--lang <zh\|en>`、`-y, --yes` | 交互模式下进入 2 步初始化向导，或非交互按起步包 / 自选模块初始化 `wiki/` 并同步已选 Harness 适配器 |
 | `omniwiki add <module...>` | *（支持全局选项）* | 向现有 `wiki/` 追加一个或多个模板模块（支持空格或逗号分隔） |
 | `omniwiki compile` | `--check`、`--json` | 零 Token 确定性编译 `index.md`、`>10 KB` 大纲、`_recent.md` 裁剪与 `.inactive/` 归档；`--check` 只检查不写入，发现待更新或诊断项时返回退出码 `1` |
 | `omniwiki context` | `--format <plain\|claude\|codex\|cursor\|antigravity>`、`--no-compile` | 输出操作规则 + 编译后的 `<wiki-working-set>`（默认 `plain`；`--no-compile` 纯只读扫描） |

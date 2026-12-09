@@ -41,12 +41,17 @@ export interface OmniWikiConfig {
   version: 1;
   wikiDir: string;
   preset?: string;
+  lang?: "zh" | "en";
   modules: string[];
   harnesses: HarnessId[];
 }
 
 export function isHarnessId(value: string): value is HarnessId {
   return (ALL_HARNESSES as readonly string[]).includes(value);
+}
+
+function normalizeConfigLang(value: unknown): "zh" | "en" | undefined {
+  return value === "zh" || value === "en" ? value : undefined;
 }
 
 export function resolveConfinedPath(root: string, rel: string): string {
@@ -84,10 +89,12 @@ export async function readConfig(root: string): Promise<OmniWikiConfig | null> {
     const harnesses = Array.isArray(parsed.harnesses)
       ? parsed.harnesses.filter((h): h is HarnessId => typeof h === "string" && isHarnessId(h))
       : [];
+    const lang = normalizeConfigLang(parsed.lang);
     return {
       version: 1,
       wikiDir,
       ...(typeof parsed.preset === "string" ? { preset: parsed.preset } : {}),
+      ...(lang ? { lang } : {}),
       modules,
       harnesses,
     };
@@ -101,10 +108,12 @@ export async function writeConfig(root: string, config: OmniWikiConfig): Promise
   const canonicalRoot = resolve(root);
   const wikiTarget = resolveConfinedPath(canonicalRoot, config.wikiDir || DEFAULT_WIKI_DIR);
   const normalizedWikiDir = relative(canonicalRoot, wikiTarget).split(sep).join("/");
+  const lang = normalizeConfigLang(config.lang);
   const normalized: OmniWikiConfig = {
     version: 1,
     wikiDir: normalizedWikiDir,
     ...(config.preset ? { preset: config.preset } : {}),
+    ...(lang ? { lang } : {}),
     modules: [...new Set(config.modules)],
     harnesses: [...new Set(config.harnesses)],
   };

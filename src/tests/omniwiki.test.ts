@@ -10,6 +10,8 @@ import ts from "typescript";
 
 import activateOmpPackageExtension from "../adapters/omp-extension.js";
 import {
+  HIDE_CURSOR,
+  SHOW_CURSOR,
   WIKI_BUDGETS,
   buildAgentsSnippetBody,
   buildCanonicalSkills,
@@ -18,11 +20,19 @@ import {
   buildWikiOperatingRules,
   compileWikiTreeOnDisk,
   composeWorkingSet,
+  detectDefaultLang,
+  displayWidth,
+  drawBox,
   materializeWikiTree,
+  padRight,
+  renderBanner,
   resolveConfinedPath,
   runCli,
   runDoctor,
+  stripAnsi,
   syncHarnessAdapters,
+  truncateWidth,
+  wrapWidth,
   type DoctorReport,
   type WikiSourceFile,
 } from "../index.js";
@@ -1719,5 +1729,669 @@ test("omniwiki doctor and doctor --json diagnose healthy repos, missing adapters
 
     const afterMalformedSnapshot = await snapshotDirTree(projectDir);
     assert.deepEqual(afterMalformedSnapshot, beforeMalformedSnapshot);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Bilingual Interactive TUI Unit, PTY E2E, and Non-TTY Safety Tests
+// ---------------------------------------------------------------------------
+
+interface PtyStep {
+  waitFor: string[];
+  send: string;
+  timeoutMs?: number;
+}
+
+interface PtySessionResult {
+  exitCode: number | null;
+  rawOutput: string;
+  stepOutputs: string[];
+  error: string | null;
+}
+
+const PTY_DRIVER_PYTHON = String.raw`
+import errno, fcntl, json, os, pty, re, select, struct, subprocess, sys, termios, time
+
+ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+
+def strip_ansi(text):
+    return ANSI_RE.sub("", text)
+
+cfg = json.loads(sys.stdin.read())
+cmd = cfg["cmd"]
+cwd = cfg["cwd"]
+cols = int(cfg.get("cols", 80))
+rows = int(cfg.get("rows", 24))
+steps = cfg.get("steps", [])
+exit_timeout = float(cfg.get("exitTimeoutSec", 8.0))
+
+master_fd, slave_fd = pty.openpty()
+winsize = struct.pack("HHHH", rows, cols, 0, 0)
+fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, winsize)
+fcntl.ioctl(master_fd, termios.TIOCSWINSZ, winsize)
+
+proc = subprocess.Popen(
+    cmd,
+    stdin=slave_fd,
+    stdout=slave_fd,
+    stderr=slave_fd,
+    cwd=cwd,
+    close_fds=True,
+    start_new_session=True,
+)
+os.close(slave_fd)
+
+raw_chunks = []
+step_outputs = []
+error = None
+exit_code = None
+
+def read_available(timeout_sec):
+    r, _, _ = select.select([master_fd], [], [], timeout_sec)
+    if not r:
+        return b""
+    try:
+        return os.read(master_fd, 8192)
+    except OSError as exc:
+        if exc.errno == errno.EIO:
+            return None
+        raise
+
+try:
+    for idx, step in enumerate(steps):
+        needles = step["waitFor"]
+        deadline = time.monotonic() + float(step.get("timeoutMs", 8000)) / 1000.0
+        step_raw = bytearray()
+        matched = False
+        while time.monotonic() < deadline:
+            remaining = max(0.01, min(0.05, deadline - time.monotonic()))
+            chunk = read_available(remaining)
+            if chunk is None:
+                break
+            if chunk:
+                raw_chunks.append(chunk)
+                step_raw.extend(chunk)
+                plain = strip_ansi(step_raw.decode("utf-8", errors="replace"))
+                if all(n in plain for n in needles):
+                    matched = True
+                    break
+        step_text = step_raw.decode("utf-8", errors="replace")
+        step_outputs.append(step_text)
+        if not matched:
+            error = f"Step {idx} timed out waiting for {needles!r}. Seen:\n{strip_ansi(step_text)}"
+            break
+        payload = step["send"].encode("utf-8")
+        if payload:
+            os.write(master_fd, payload)
+
+    end_deadline = time.monotonic() + exit_timeout
+    if error is not None:
+        proc.terminate()
+    while time.monotonic() < end_deadline:
+        chunk = read_available(0.05)
+        if chunk is None:
+            break
+        if chunk:
+            raw_chunks.append(chunk)
+        elif proc.poll() is not None:
+            last = read_available(0.05)
+            if last:
+                raw_chunks.append(last)
+            break
+
+    if proc.poll() is None:
+        if error is None:
+            error = "Process did not exit before exitTimeoutSec"
+        proc.kill()
+    exit_code = proc.wait(timeout=3)
+finally:
+    try:
+        os.close(master_fd)
+    except OSError:
+        pass
+    if proc.poll() is None:
+        try:
+            proc.kill()
+            proc.wait(timeout=2)
+        except Exception:
+            pass
+
+full_raw = b"".join(raw_chunks).decode("utf-8", errors="replace")
+print(json.dumps({
+    "exitCode": exit_code,
+    "rawOutput": full_raw,
+    "stepOutputs": step_outputs,
+    "error": error,
+}))
+`;
+
+function runPtySession(options: {
+  args?: string[];
+  cwd: string;
+  env?: Record<string, string | undefined>;
+  cols?: number;
+  rows?: number;
+  steps: PtyStep[];
+  exitTimeoutSec?: number;
+}): PtySessionResult {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    TERM: "xterm-256color",
+  };
+  delete env.NO_COLOR;
+  delete env.FORCE_COLOR;
+  delete env.CLAUDE_PROJECT_DIR;
+  delete env.LC_ALL;
+  delete env.LC_MESSAGES;
+  if (options.env) {
+    for (const [key, value] of Object.entries(options.env)) {
+      if (value === undefined) delete env[key];
+      else env[key] = value;
+    }
+  }
+
+  const payload = JSON.stringify({
+    cmd: [process.execPath, CLI_BIN, ...(options.args ?? [])],
+    cwd: options.cwd,
+    cols: options.cols ?? 80,
+    rows: options.rows ?? 24,
+    steps: options.steps,
+    exitTimeoutSec: options.exitTimeoutSec ?? 8,
+  });
+
+  const res = spawnSync("python3", ["-c", PTY_DRIVER_PYTHON], {
+    input: payload,
+    env,
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+
+  assert.equal(
+    res.status,
+    0,
+    `PTY driver exited ${res.status} (signal=${res.signal}): stderr=${res.stderr}\nstdout=${res.stdout}`,
+  );
+  return JSON.parse(res.stdout) as PtySessionResult;
+}
+
+function assertRenderedBoxBordersAligned(rawStepOutput: string, expectedWidth: number, label: string): void {
+  const frames = rawStepOutput.split("\x1b[2J\x1b[H");
+  const lastFrame = frames[frames.length - 1] ?? rawStepOutput;
+  const plainLines = stripAnsi(lastFrame)
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/\r/g, ""));
+  const boxLines = plainLines.filter((line) => /^[╭│╰].*[╮│╯]$/.test(line));
+  assert.ok(boxLines.length >= 3, `Expected rendered box rows in ${label}, got:\n${plainLines.join("\n")}`);
+  for (const row of boxLines) {
+    assert.equal(
+      displayWidth(row),
+      expectedWidth,
+      `Misaligned box border in ${label} (width=${displayWidth(row)} != ${expectedWidth}): ${JSON.stringify(row)}`,
+    );
+  }
+}
+
+test("TUI layout primitives (displayWidth, truncateWidth, padRight, drawBox, renderBanner) align CJK, ASCII, emoji, and ANSI to exact columns", () => {
+  // stripAnsi & displayWidth across ASCII, CJK, fullwidth punctuation, ANSI, combining marks, block chars, and emoji.
+  assert.equal(stripAnsi("\x1b[38;2;200;100;50m你好\x1b[39m"), "你好");
+  assert.equal(displayWidth(""), 0);
+  assert.equal(displayWidth("hello"), 5);
+  assert.equal(displayWidth("中文"), 4);
+  assert.equal(displayWidth("你好，世界！"), 12);
+  assert.equal(displayWidth("OmniWiki 知识库"), 15);
+  assert.equal(displayWidth("\x1b[38;2;200;100;50m中文\x1b[39m"), 4);
+  assert.equal(displayWidth("\x1b[1m\x1b[38;5;71m✓ 健康\x1b[39m\x1b[22m"), 6);
+  assert.equal(displayWidth("e\u0301"), 1);
+  assert.equal(displayWidth("╭──╮█▀▄"), 7);
+  assert.equal(displayWidth("💻 软件开发"), 11);
+  assert.equal(displayWidth("🚀"), 2);
+
+  // truncateWidth respects exact display columns without splitting wide characters or leaking ANSI styles.
+  assert.equal(truncateWidth("中文AB", 6), "中文AB");
+  assert.equal(truncateWidth("中文测试", 0), "");
+  assert.equal(truncateWidth("中文测试", 1), "…");
+  assert.equal(truncateWidth("中文测试", 4), "中…");
+  assert.equal(displayWidth(truncateWidth("中文测试", 4)), 3);
+  assert.equal(truncateWidth("中文测试", 5), "中文…");
+  assert.equal(displayWidth(truncateWidth("中文测试", 5)), 5);
+  assert.equal(truncateWidth("中文测试", 6), "中文…");
+  assert.equal(displayWidth(truncateWidth("中文测试", 6)), 5);
+
+  const styledLong = "\x1b[38;5;166m这是一段很长的中文标题 OmniWiki\x1b[39m";
+  const cutStyled = truncateWidth(styledLong, 10);
+  assert.ok(displayWidth(cutStyled) <= 10, `Expected truncated width <= 10, got ${displayWidth(cutStyled)}`);
+  assert.ok(stripAnsi(cutStyled).endsWith("…"), `Expected ellipsis in ${JSON.stringify(cutStyled)}`);
+  assert.ok(cutStyled.endsWith("\x1b[0m"), `Expected ANSI reset suffix in ${JSON.stringify(cutStyled)}`);
+
+  // padRight pads by visual column width (not UTF-16 code units).
+  const paddedZh = padRight("中文", 8);
+  assert.equal(paddedZh, "中文    ");
+  assert.equal(displayWidth(paddedZh), 8);
+  const paddedAnsi = padRight("\x1b[1m中文\x1b[22m", 8);
+  assert.equal(displayWidth(paddedAnsi), 8);
+  assert.equal(stripAnsi(paddedAnsi), "中文    ");
+  assert.equal(padRight("中文测试", 6), "中文测试");
+
+  // drawBox guarantees EVERY row (top, body, bottom) has identical displayWidth across mixed CJK/ASCII/ANSI/emoji/overflow.
+  const mixedLines = [
+    "ASCII only line",
+    "纯中文内容，包含全角标点！",
+    "Mixed: \x1b[1m\x1b[38;5;71m✓ 健康\x1b[39m\x1b[22m · \x1b[38;5;166m目录 wiki/\x1b[39m",
+    "💻 软件开发 — 规格 · 决策 · 架构 · 避坑 · 任务",
+    "超长行测试：\x1b[38;2;200;100;50m这是一行故意超过盒子宽度的中英文混合内容 with ANSI escapes 1234567890\x1b[39m",
+    "\tTabbed 缩进 line",
+    "",
+  ];
+
+  for (const width of [48, 76]) {
+    const boxes = [
+      drawBox(mixedLines, { width }),
+      drawBox(mixedLines, { width, title: "项目状态" }),
+      drawBox(mixedLines, { width, title: "项目状态", subtitle: "中文/EN" }),
+    ];
+
+    for (const box of boxes) {
+      const rows = box.split("\n");
+      assert.equal(rows.length, mixedLines.length + 2);
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i]!;
+        const plain = stripAnsi(row);
+        assert.equal(
+          displayWidth(row),
+          width,
+          `Row ${i} width ${displayWidth(row)} !== ${width}: ${JSON.stringify(plain)}`,
+        );
+        if (i === 0) {
+          assert.ok(plain.startsWith("╭") && plain.endsWith("╮"), `Unexpected top border: ${plain}`);
+        } else if (i === rows.length - 1) {
+          assert.ok(plain.startsWith("╰") && plain.endsWith("╯"), `Unexpected bottom border: ${plain}`);
+        } else {
+          assert.ok(plain.startsWith("│") && plain.endsWith("│"), `Unexpected body border: ${plain}`);
+        }
+      }
+    }
+  }
+
+  // renderBanner also keeps every row aligned to exact width in both zh and en.
+  for (const [lang, subtitle, width] of [
+    ["zh", "人与 AI 共享的项目知识库", 76],
+    ["en", "Shared Project Wiki for AI", 76],
+    ["zh", "人与 AI 共享的项目知识库", 52],
+  ] as const) {
+    const banner = renderBanner({ version: "0.1.0", subtitle, lang, width });
+    const rows = banner.split("\n");
+    assert.equal(rows.length, 4);
+    for (const row of rows) {
+      assert.equal(displayWidth(row), width, `Banner row misaligned (${lang}, ${width}): ${stripAnsi(row)}`);
+    }
+  }
+});
+
+test("wrapWidth wraps ASCII words on whitespace boundaries, keeps CJK closing punctuation attached, and hard-breaks oversized tokens", () => {
+  // ASCII words wrap cleanly on spaces without mid-word splits (Doctor / Browse regression cases).
+  const doctorMsg = "Run `omniwiki compile` to refresh index.md for modules: specs, decisions, architecture.";
+  const wrappedEn = wrapWidth(doctorMsg, 32);
+  assert.ok(wrappedEn.length >= 3, `Expected multi-line wrap, got: ${JSON.stringify(wrappedEn)}`);
+  for (const line of wrappedEn) {
+    assert.ok(displayWidth(line) <= 32, `Line exceeded 32 cols (${displayWidth(line)}): ${JSON.stringify(line)}`);
+    assert.ok(!line.startsWith(" "), `Wrapped line should not start with stray space: ${JSON.stringify(line)}`);
+  }
+  assert.equal(wrappedEn.join(" "), doctorMsg);
+  assert.ok(wrappedEn.some((l) => l.includes("`omniwiki")), `Expected intact \`omniwiki token in ${JSON.stringify(wrappedEn)}`);
+  assert.ok(wrappedEn.some((l) => l.includes("compile`")), `Expected intact compile\` token in ${JSON.stringify(wrappedEn)}`);
+  assert.ok(wrappedEn.some((l) => l.includes("specs,")), `Expected intact specs, token in ${JSON.stringify(wrappedEn)}`);
+  assert.ok(wrappedEn.some((l) => l.includes("architecture.")), `Expected intact architecture. token in ${JSON.stringify(wrappedEn)}`);
+
+  // Mixed CJK + English keeps English words whole and avoids stranding closing punctuation on a new line.
+  const mixedZh = "请运行 omniwiki compile 更新全部索引，并确认项目状态健康！";
+  const wrappedZh = wrapWidth(mixedZh, 22);
+  for (const line of wrappedZh) {
+    assert.ok(displayWidth(line) <= 22, `CJK line exceeded 22 cols (${displayWidth(line)}): ${JSON.stringify(line)}`);
+    assert.ok(
+      !/^[。，、；：！？）》】」』.,;:!?)\]}]/.test(line),
+      `Closing punctuation stranded at line start: ${JSON.stringify(line)}`,
+    );
+  }
+  assert.ok(
+    wrappedZh.some((l) => l.includes("omniwiki")) && wrappedZh.some((l) => l.includes("compile")),
+    `Expected intact English words in mixed CJK wrap: ${JSON.stringify(wrappedZh)}`,
+  );
+
+  // Oversized unbreakable token (long path) falls back to grapheme wrapping within maxCols.
+  const longPath = "docs/very/deeply/nested/project/knowledge/architecture/invariants-spec.md";
+  const wrappedPath = wrapWidth(longPath, 20);
+  assert.ok(wrappedPath.length >= 4);
+  for (const line of wrappedPath) {
+    assert.ok(displayWidth(line) <= 20, `Long path line exceeded 20 cols: ${JSON.stringify(line)}`);
+  }
+  assert.equal(wrappedPath.join(""), longPath);
+});
+
+test("detectDefaultLang resolves explicit, configLang, locale env, Chinese timezones, and English fallback in priority order", () => {
+  // Timezone Asia/Shanghai -> "zh" even when LANG is en_US.UTF-8.
+  assert.equal(
+    detectDefaultLang({ env: { LANG: "en_US.UTF-8" }, timeZone: "Asia/Shanghai" }),
+    "zh",
+  );
+  assert.equal(
+    detectDefaultLang({ env: { LANG: "en_US.UTF-8", TZ: "Asia/Shanghai" } }),
+    "zh",
+  );
+  assert.equal(
+    detectDefaultLang({ env: { LANG: "en_US.UTF-8" }, timeZone: "Asia/Taipei" }),
+    "zh",
+  );
+
+  // LANG / LC_ALL / LC_MESSAGES starting with zh -> "zh" even in UTC.
+  assert.equal(
+    detectDefaultLang({ env: { LANG: "zh_CN.UTF-8" }, timeZone: "UTC" }),
+    "zh",
+  );
+  assert.equal(
+    detectDefaultLang({ env: { LC_ALL: "zh_TW.UTF-8", LANG: "en_US.UTF-8" }, timeZone: "UTC" }),
+    "zh",
+  );
+  assert.equal(
+    detectDefaultLang({ env: { LC_MESSAGES: "zh_CN.utf8" }, timeZone: "UTC" }),
+    "zh",
+  );
+
+  // English locale + non-Chinese timezone -> "en".
+  assert.equal(
+    detectDefaultLang({ env: { LANG: "en_US.UTF-8" }, timeZone: "UTC" }),
+    "en",
+  );
+  assert.equal(
+    detectDefaultLang({ env: { LANG: "en_US.UTF-8" }, timeZone: "America/New_York" }),
+    "en",
+  );
+
+  // Explicit override takes highest priority over Asia/Shanghai, LANG=zh_CN.UTF-8, and configLang.
+  assert.equal(
+    detectDefaultLang({
+      explicit: "en",
+      configLang: "zh",
+      env: { LANG: "zh_CN.UTF-8" },
+      timeZone: "Asia/Shanghai",
+    }),
+    "en",
+  );
+  assert.equal(
+    detectDefaultLang({
+      explicit: "zh",
+      configLang: "en",
+      env: { LANG: "en_US.UTF-8" },
+      timeZone: "UTC",
+    }),
+    "zh",
+  );
+
+  // Saved configLang overrides locale env and timezone in both directions.
+  assert.equal(
+    detectDefaultLang({
+      configLang: "en",
+      env: { LANG: "zh_CN.UTF-8" },
+      timeZone: "Asia/Shanghai",
+    }),
+    "en",
+  );
+  assert.equal(
+    detectDefaultLang({
+      configLang: "zh",
+      env: { LANG: "en_US.UTF-8" },
+      timeZone: "UTC",
+    }),
+    "zh",
+  );
+});
+
+test(
+  "PTY E2E: bare omniwiki in an empty repo runs 2-step Chinese setup wizard, creates wiki/config/adapters, and passes compile --check",
+  { skip: process.platform === "win32" },
+  async () => {
+    await withTempDir(async (workspace) => {
+      const projectDir = join(workspace, "fresh-zh-app");
+      await mkdir(projectDir, { recursive: true });
+
+      const session = runPtySession({
+        args: [],
+        cwd: projectDir,
+        cols: 80,
+        rows: 24,
+        env: {
+          TZ: "Asia/Shanghai",
+          LANG: "en_US.UTF-8",
+        },
+        steps: [
+          {
+            // Step 1: Chinese welcome + preset picker -> press Enter to choose `软件开发` (engineering).
+            waitFor: ["OmniWiki", "第 1 / 2 步", "选一个最贴合你项目的起步方案", "软件开发", "Esc 退出"],
+            send: "\r",
+          },
+          {
+            // Step 2: AI harness picker (all 5 pre-selected) -> press Enter to confirm.
+            waitFor: ["第 2 / 2 步", "勾选你正在使用的 AI 工具", "Claude Code", "已选 5 / 5 项", "Esc 返回"],
+            send: "\r",
+          },
+          {
+            // Done card: move down to `完成退出` and press Enter to exit cleanly.
+            waitFor: ["初始化完成", "OmniWiki 已就绪", "/omniwiki", "进入管理面板", "完成退出", "Esc 退出"],
+            send: "\x1b[B\r",
+          },
+        ],
+      });
+
+      assert.equal(session.error, null, `PTY setup failed: ${session.error}`);
+      assert.equal(session.exitCode, 0, `Expected exit 0, got ${session.exitCode}`);
+
+      // Verify clean Chinese rendering, zero 80x24 ellipsis truncation, and exact 76-col box borders.
+      assertRenderedBoxBordersAligned(session.stepOutputs[0]!, 76, "Wizard Step 1");
+      assertRenderedBoxBordersAligned(session.stepOutputs[1]!, 76, "Wizard Step 2");
+      assertRenderedBoxBordersAligned(session.stepOutputs[2]!, 76, "Wizard Done Card");
+      for (const [idx, label] of [
+        [0, "Wizard Step 1"],
+        [1, "Wizard Step 2"],
+        [2, "Wizard Done Card"],
+      ] as const) {
+        assert.ok(
+          !stripAnsi(session.stepOutputs[idx]!).includes("…"),
+          `Unexpected 80x24 truncation ellipsis in ${label}:\n${stripAnsi(session.stepOutputs[idx]!)}`,
+        );
+      }
+
+      // Terminal cursor hide + restore sequence emitted properly.
+      assert.ok(session.rawOutput.includes(HIDE_CURSOR), "Expected HIDE_CURSOR sequence");
+      assert.ok(session.rawOutput.includes(SHOW_CURSOR), "Expected SHOW_CURSOR restore sequence");
+      assert.ok(
+        session.rawOutput.lastIndexOf(SHOW_CURSOR) > session.rawOutput.lastIndexOf(HIDE_CURSOR),
+        "Expected final SHOW_CURSOR after last HIDE_CURSOR",
+      );
+
+      // Verify `.omniwiki.json` persisted `lang: "zh"`, preset, modules, and all 5 harnesses.
+      const cfg = JSON.parse(await readFile(join(projectDir, ".omniwiki.json"), "utf8")) as {
+        version: number;
+        wikiDir: string;
+        preset?: string;
+        lang?: string;
+        modules: string[];
+        harnesses: string[];
+      };
+      assert.equal(cfg.version, 1);
+      assert.equal(cfg.wikiDir, "wiki");
+      assert.equal(cfg.preset, "engineering");
+      assert.equal(cfg.lang, "zh");
+      assert.deepEqual(cfg.modules, ["specs", "decisions", "architecture", "knowhow", "tasks"]);
+      assert.deepEqual(cfg.harnesses, ["claude", "codex", "cursor", "antigravity", "omp"]);
+
+      // Verify wiki tree & harness adapters created.
+      for (const rel of [
+        "wiki/index.md",
+        "wiki/_recent.md",
+        "wiki/specs/index.md",
+        "wiki/decisions/index.md",
+        "wiki/architecture/index.md",
+        "wiki/knowhow/index.md",
+        "wiki/tasks/index.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+        ".claude/settings.json",
+        ".codex/hooks.json",
+        ".cursor/hooks.json",
+        ".cursor/rules/omniwiki.mdc",
+        ".agents/hooks.json",
+        ".agents/skills/omniwiki/SKILL.md",
+        ".omp/extensions/omniwiki.ts",
+      ]) {
+        await access(join(projectDir, rel));
+      }
+
+      // `compile --check` passes cleanly on the TUI-created wiki.
+      const check = runCliSubprocess(["compile", "--check", "--cwd", projectDir]);
+      assert.equal(check.status, 0, `compile --check failed: stderr=${check.stderr}\nstdout=${check.stdout}`);
+    });
+  },
+);
+
+test(
+  "PTY E2E: bare omniwiki in an initialized repo renders live Chinese dashboard, toggles English via l, visits Doctor & Compile, and restores cursor on exit",
+  { skip: process.platform === "win32" },
+  async () => {
+    await withTempDir(async (workspace) => {
+      const projectDir = join(workspace, "live-dashboard-app");
+      await mkdir(projectDir, { recursive: true });
+
+      assert.equal(
+        await runCli([
+          "init",
+          "--preset",
+          "minimal",
+          "--harnesses",
+          "claude,codex",
+          "--lang",
+          "zh",
+          "--cwd",
+          projectDir,
+          "--yes",
+        ]),
+        0,
+      );
+
+      const session = runPtySession({
+        args: [],
+        cwd: projectDir,
+        cols: 80,
+        rows: 24,
+        env: {
+          // Prove saved `lang: "zh"` in `.omniwiki.json` wins over UTC + en_US.UTF-8!
+          TZ: "UTC",
+          LANG: "en_US.UTF-8",
+        },
+        steps: [
+          {
+            // Chinese live dashboard -> press `l` to toggle live to English.
+            waitFor: ["项目状态", "live-dashboard-app", "你想做什么？", "刷新编译索引", "/ 7,200", "Esc 退出"],
+            send: "l",
+          },
+          {
+            // English live dashboard -> Down to `Run Health Check` (Doctor) + Enter.
+            waitFor: ["Project Status", "[EN · L:中文]", "What would you like to do?", "Run Health Check", "Esc Quit"],
+            send: "\x1b[B\r",
+          },
+          {
+            // Doctor report pager -> Enter to go back to dashboard.
+            waitFor: ["Health Check Report", "Config (.omniwiki.json)", "Wiki Tree & Index", "AI Tool Adapters", "Enter / Esc Back"],
+            send: "\r",
+          },
+          {
+            // Back on English dashboard (cursor remembered on item 2) -> Up to `Compile Wiki Index` + Enter.
+            waitFor: ["Project Status", "What would you like to do?", "Compile Wiki Index", "Esc Quit"],
+            send: "\x1b[A\r",
+          },
+          {
+            // Compile result pager -> Enter to go back to dashboard.
+            waitFor: ["Compile Wiki Index", "Everything is already up to date.", "Zero format or link issues found.", "Enter / Esc Back"],
+            send: "\r",
+          },
+          {
+            // Back on English dashboard -> press `8` to select `Quit` cleanly.
+            waitFor: ["Project Status", "What would you like to do?", "Quit", "Esc Quit"],
+            send: "8",
+          },
+        ],
+      });
+
+      assert.equal(session.error, null, `PTY dashboard failed: ${session.error}`);
+      assert.equal(session.exitCode, 0, `Expected exit 0, got ${session.exitCode}`);
+
+      // Verify exact 76-col box border alignment and zero 80x24 truncation ellipsis on both ZH & EN dashboards.
+      assertRenderedBoxBordersAligned(session.stepOutputs[0]!, 76, "Chinese Live Dashboard");
+      assertRenderedBoxBordersAligned(session.stepOutputs[1]!, 76, "English Live Dashboard");
+      assert.ok(
+        !stripAnsi(session.stepOutputs[0]!).includes("…"),
+        `Unexpected 80x24 truncation ellipsis in Chinese Live Dashboard:\n${stripAnsi(session.stepOutputs[0]!)}`,
+      );
+      assert.ok(
+        !stripAnsi(session.stepOutputs[1]!).includes("…"),
+        `Unexpected 80x24 truncation ellipsis in English Live Dashboard:\n${stripAnsi(session.stepOutputs[1]!)}`,
+      );
+
+      // Verify clean exit goodbye & terminal cursor restore sequence (`\x1b[?25h`).
+      assert.match(stripAnsi(session.rawOutput), /Closed OmniWiki/);
+      assert.ok(session.rawOutput.includes(HIDE_CURSOR), "Expected HIDE_CURSOR sequence");
+      assert.ok(session.rawOutput.includes(SHOW_CURSOR), "Expected SHOW_CURSOR restore sequence");
+      assert.ok(
+        session.rawOutput.lastIndexOf(SHOW_CURSOR) > session.rawOutput.lastIndexOf(HIDE_CURSOR),
+        "Expected terminal cursor to be restored on exit",
+      );
+
+      // Verify live `l` toggle persisted `lang: "en"` into `.omniwiki.json`.
+      const updatedCfg = JSON.parse(await readFile(join(projectDir, ".omniwiki.json"), "utf8")) as {
+        lang?: string;
+      };
+      assert.equal(updatedCfg.lang, "en");
+    });
+  },
+);
+
+test("non-TTY safety: bare omniwiki with piped stdin prints help text and exits 0 immediately without hanging", async () => {
+  await withTempDir(async (workspace) => {
+    const emptyDir = join(workspace, "empty-non-tty");
+    const initDir = join(workspace, "init-non-tty");
+    await mkdir(emptyDir, { recursive: true });
+    await mkdir(initDir, { recursive: true });
+
+    assert.equal(
+      await runCli(["init", "--preset", "minimal", "--harnesses", "none", "--cwd", initDir, "--yes"]),
+      0,
+    );
+
+    for (const [label, cwd, args] of [
+      ["empty dir bare", emptyDir, []],
+      ["empty dir --lang zh", emptyDir, ["--lang", "zh"]],
+      ["initialized dir bare", initDir, []],
+    ] as const) {
+      const start = performance.now();
+      const res = spawnSync(process.execPath, [CLI_BIN, ...args], {
+        cwd,
+        input: "",
+        stdio: ["pipe", "pipe", "pipe"],
+        encoding: "utf8",
+        timeout: 5000,
+      });
+      const elapsedMs = performance.now() - start;
+
+      assert.equal(res.status, 0, `${label}: expected exit 0, got ${res.status} (stderr=${res.stderr})`);
+      assert.equal(res.signal, null, `${label}: unexpected signal ${res.signal}`);
+      assert.ok(elapsedMs < 4000, `${label}: expected immediate exit, took ${elapsedMs.toFixed(0)}ms`);
+      assert.match(res.stdout, /Usage:/);
+      assert.match(res.stdout, /omniwiki \[options\]/);
+      assert.match(res.stdout, /--lang <zh\|en>/);
+      assert.match(res.stdout, /-h, --help/);
+      assert.ok(!res.stdout.includes(HIDE_CURSOR), `${label}: must not emit raw-mode cursor escape in non-TTY`);
+    }
+
+    // Empty dir must remain untouched (no wizard side effects in non-TTY mode).
+    assert.deepEqual(await readdir(emptyDir), []);
   });
 });

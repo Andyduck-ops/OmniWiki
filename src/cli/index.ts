@@ -1,6 +1,5 @@
 import { createRequire } from "node:module";
 import { basename, relative, resolve, sep } from "node:path";
-import * as p from "@clack/prompts";
 
 import { buildSessionContext, syncHarnessAdapters, type ContextFormat } from "../adapters/index.js";
 import {
@@ -17,6 +16,7 @@ import { getModuleSpec, getPresetSpec, WIKI_MODULES, WIKI_PRESETS } from "../con
 import { compileWikiTreeOnDisk } from "../core/index.js";
 import { runDoctor, type DoctorStatus } from "../doctor.js";
 import { scaffoldWiki } from "../scaffold.js";
+import { normalizeUiLang, runTui, type UiLang } from "../tui/index.js";
 
 const require = createRequire(import.meta.url);
 const pkg = require("../../package.json") as { version: string };
@@ -32,6 +32,7 @@ const HARNESS_LABELS: Record<HarnessId, { label: string; hint: string }> = {
 const HELP_TEXT = `OmniWiki v${pkg.version} — Context-Driven Work
 
 Usage:
+  omniwiki [options]            Launch interactive bilingual TUI (2-step setup in new repos, live dashboard in existing repos)
   omniwiki init [options]       Initialize wiki/ with a starter pack or custom modules + harness adapters
   omniwiki add <module...>      Add one or more template modules to an existing wiki/
   omniwiki compile [options]    Deterministically compile index.md, outlines, and .inactive/ (0 tokens)
@@ -41,6 +42,7 @@ Usage:
   omniwiki list                 Show available starter packs, template modules, and harnesses
 
 Global options:
+  --lang <zh|en>                Override interactive TUI language (bare \`omniwiki\` & \`init\`; press \`l\` inside TUI to toggle)
   --cwd <path>                  Target project directory (default: auto-detected root / current directory)
   --wiki-dir <path>             Wiki root relative to project (default: configured wikiDir or wiki)
   -h, --help                    Show this help message
@@ -50,6 +52,7 @@ Init options:
   --preset <id>                 minimal | engineering | research | full
   --modules <a,b,...>           Comma-separated modules (overrides preset; stores preset as "custom")
   --harnesses <list|all|none>   claude,codex,cursor,antigravity,omp (default: all with --yes)
+  --lang <zh|en>                Preferred TUI language (saved to .omniwiki.json)
   -y, --yes                     Non-interactive mode (accept defaults)
 
 Compile options:
@@ -68,15 +71,17 @@ Doctor options:
 `;
 
 const BOOLEAN_FLAGS = new Set(["help", "version", "yes", "check", "json", "no-compile"]);
-const VALUE_FLAGS = new Set(["preset", "modules", "harnesses", "wiki-dir", "cwd", "format"]);
+const VALUE_FLAGS = new Set(["preset", "modules", "harnesses", "wiki-dir", "cwd", "format", "lang"]);
 const SHORT_BOOLEAN_FLAGS: Record<string, string> = {
   "-h": "help",
   "-v": "version",
   "-y": "yes",
 };
 
+const BARE_ALLOWED_FLAGS: ReadonlySet<string> = new Set(["help", "version", "lang", "cwd", "wiki-dir"]);
+
 const COMMAND_ALLOWED_FLAGS: Record<string, ReadonlySet<string>> = {
-  init: new Set(["help", "version", "preset", "modules", "harnesses", "wiki-dir", "cwd", "yes"]),
+  init: new Set(["help", "version", "preset", "modules", "harnesses", "wiki-dir", "cwd", "yes", "lang"]),
   add: new Set(["help", "version", "wiki-dir", "cwd"]),
   compile: new Set(["help", "version", "check", "json", "wiki-dir", "cwd"]),
   context: new Set(["help", "version", "format", "no-compile", "wiki-dir", "cwd"]),
@@ -188,6 +193,15 @@ function parseHarnessesFlag(raw: string): HarnessId[] {
   return parsed;
 }
 
+function parseLangFlag(raw: string | undefined): UiLang | undefined {
+  if (raw === undefined) return undefined;
+  const normalized = normalizeUiLang(raw);
+  if (!normalized) {
+    throw new Error(`Unknown language "${raw}". Expected: zh | en`);
+  }
+  return normalized;
+}
+
 function defaultProjectTitle(root: string): string {
   const name = basename(resolve(root)) || "Project";
   return /wiki$/i.test(name) ? name : `${name} Wiki`;
@@ -213,151 +227,49 @@ async function cmdInit(parsed: ParsedArgs): Promise<number> {
   const cwdFlag = flagString(parsed.flags, "cwd");
   const root = resolve(cwdFlag ?? process.cwd());
   const existing = await readConfig(root);
+  const lang = parseLangFlag(flagString(parsed.flags, "lang"));
   const harnessFlag = flagString(parsed.flags, "harnesses");
   const explicitHarnesses = harnessFlag !== undefined ? parseHarnessesFlag(harnessFlag) : undefined;
   const nonInteractive =
     parsed.flags.yes === true ||
     !process.stdin.isTTY ||
+    !process.stdout.isTTY ||
     parsed.flags.preset !== undefined ||
     parsed.flags.modules !== undefined;
+
+  if (!nonInteractive) {
+    return runTui(root, {
+      mode: "init",
+      lang,
+      wikiDir: flagString(parsed.flags, "wiki-dir"),
+      explicitHarnesses,
+    });
+  }
 
   let wikiDir = flagString(parsed.flags, "wiki-dir") ?? existing?.wikiDir ?? DEFAULT_WIKI_DIR;
   let presetId = flagString(parsed.flags, "preset");
   let modules: string[] = [];
-  let harnesses: HarnessId[] = [];
 
-  if (nonInteractive) {
-    const modulesFlag = flagString(parsed.flags, "modules");
-    if (modulesFlag !== undefined) {
-      if (presetId !== undefined && !getPresetSpec(presetId)) {
-        throw new Error(
-          `Unknown preset "${presetId}". Available: ${WIKI_PRESETS.map((x) => x.id).join(", ")}`,
-        );
-      }
-      modules = parseCsv(modulesFlag);
-      presetId = "custom";
-    } else {
-      const chosenPreset = getPresetSpec(presetId ?? "engineering");
-      if (!chosenPreset) {
-        throw new Error(
-          `Unknown preset "${presetId}". Available: ${WIKI_PRESETS.map((x) => x.id).join(", ")}`,
-        );
-      }
-      presetId = chosenPreset.id;
-      modules = [...chosenPreset.modules];
+  const modulesFlag = flagString(parsed.flags, "modules");
+  if (modulesFlag !== undefined) {
+    if (presetId !== undefined && !getPresetSpec(presetId)) {
+      throw new Error(
+        `Unknown preset "${presetId}". Available: ${WIKI_PRESETS.map((x) => x.id).join(", ")}`,
+      );
     }
-    harnesses = explicitHarnesses ?? existing?.harnesses ?? [...ALL_HARNESSES];
+    modules = parseCsv(modulesFlag);
+    presetId = "custom";
   } else {
-    p.intro(`OmniWiki v${pkg.version} — Context-Driven Work`);
-
-    const dirInput = await p.text({
-      message: "Wiki directory (relative to project root)",
-      initialValue: wikiDir,
-      validate: (value) => {
-        if (!value || !value.trim()) return "Directory name is required";
-        try {
-          resolveConfinedPath(root, value);
-          return undefined;
-        } catch (error) {
-          return error instanceof Error ? error.message : String(error);
-        }
-      },
-    });
-    if (p.isCancel(dirInput)) {
-      p.cancel("Cancelled.");
-      return 1;
+    const chosenPreset = getPresetSpec(presetId ?? "engineering");
+    if (!chosenPreset) {
+      throw new Error(
+        `Unknown preset "${presetId}". Available: ${WIKI_PRESETS.map((x) => x.id).join(", ")}`,
+      );
     }
-    wikiDir = dirInput.trim();
-
-    const presetChoice = await p.select({
-      message: "Choose a starter pack (or build a custom module set)",
-      options: [
-        ...WIKI_PRESETS.map((preset) => ({
-          value: preset.id,
-          label: preset.label,
-          hint: preset.summary,
-        })),
-        {
-          value: "custom",
-          label: "Custom (pick individual modules)",
-          hint: "Select any combination of timeline, reports, specs, decisions, etc.",
-        },
-      ],
-    });
-    if (p.isCancel(presetChoice)) {
-      p.cancel("Cancelled.");
-      return 1;
-    }
-    presetId = String(presetChoice);
-
-    if (presetId === "custom") {
-      const picked = await p.multiselect({
-        message: "Select template modules to scaffold into " + wikiDir + "/",
-        options: WIKI_MODULES.map((m) => ({
-          value: m.id,
-          label: `${m.id}/ — ${m.title}`,
-          hint: m.summary,
-        })),
-        required: false,
-      });
-      if (p.isCancel(picked)) {
-        p.cancel("Cancelled.");
-        return 1;
-      }
-      modules = picked.map(String);
-    } else {
-      const preset = getPresetSpec(presetId)!;
-      modules = [...preset.modules];
-      if (modules.length > 0) {
-        const tweak = await p.confirm({
-          message: `Preset "${preset.label}" includes: ${modules.join(", ")}. Customize selection?`,
-          initialValue: false,
-        });
-        if (p.isCancel(tweak)) {
-          p.cancel("Cancelled.");
-          return 1;
-        }
-        if (tweak) {
-          const picked = await p.multiselect({
-            message: "Adjust modules",
-            initialValues: modules,
-            options: WIKI_MODULES.map((m) => ({
-              value: m.id,
-              label: `${m.id}/ — ${m.title}`,
-              hint: m.summary,
-            })),
-            required: false,
-          });
-          if (p.isCancel(picked)) {
-            p.cancel("Cancelled.");
-            return 1;
-          }
-          modules = picked.map(String);
-          presetId = "custom";
-        }
-      }
-    }
-
-    if (explicitHarnesses !== undefined) {
-      harnesses = explicitHarnesses;
-    } else {
-      const pickedHarnesses = await p.multiselect({
-        message: "Generate thin adapters for which AI Harnesses? (single source of truth)",
-        initialValues: existing?.harnesses ?? [...ALL_HARNESSES],
-        options: ALL_HARNESSES.map((id) => ({
-          value: id,
-          label: HARNESS_LABELS[id].label,
-          hint: HARNESS_LABELS[id].hint,
-        })),
-        required: false,
-      });
-      if (p.isCancel(pickedHarnesses)) {
-        p.cancel("Cancelled.");
-        return 1;
-      }
-      harnesses = pickedHarnesses as HarnessId[];
-    }
+    presetId = chosenPreset.id;
+    modules = [...chosenPreset.modules];
   }
+  const harnesses: HarnessId[] = explicitHarnesses ?? existing?.harnesses ?? [...ALL_HARNESSES];
 
   for (const id of modules) {
     if (!getModuleSpec(id)) {
@@ -374,10 +286,12 @@ async function cmdInit(parsed: ParsedArgs): Promise<number> {
   const scaffold = await scaffoldWiki(root, wikiDir, modules, { projectTitle });
   const mergedModules = [...new Set([...(existing?.modules ?? []), ...modules])];
   const storedPreset = reconcilePreset(presetId, mergedModules);
+  const storedLang = lang ?? existing?.lang;
   await writeConfig(root, {
     version: 1,
     wikiDir,
     preset: storedPreset,
+    ...(storedLang ? { lang: storedLang } : {}),
     modules: mergedModules,
     harnesses,
   });
@@ -389,12 +303,7 @@ async function cmdInit(parsed: ParsedArgs): Promise<number> {
     `Adapters synced (${harnesses.length ? harnesses.join(", ") : "universal only"}): ${sync.written.length} written, ${sync.unchanged.length} unchanged`,
   ];
 
-  if (!nonInteractive) {
-    p.note(summaryLines.join("\n"), "OmniWiki ready");
-    p.outro("Run `omniwiki compile` after editing wiki nodes, or `omniwiki add <module>` anytime.");
-  } else {
-    process.stdout.write(`${summaryLines.join("\n")}\n`);
-  }
+  process.stdout.write(`${summaryLines.join("\n")}\n`);
   return 0;
 }
 
@@ -428,6 +337,7 @@ async function cmdAdd(parsed: ParsedArgs): Promise<number> {
     version: 1,
     wikiDir,
     preset: updatedPreset,
+    ...(existing?.lang ? { lang: existing.lang } : {}),
     modules: mergedModules,
     harnesses: existing?.harnesses ?? [],
   });
@@ -593,7 +503,26 @@ export async function runCli(argv: string[]): Promise<number> {
     process.stdout.write(`${pkg.version}\n`);
     return 0;
   }
-  if (parsed.flags.help || !parsed.command) {
+  if (parsed.flags.help) {
+    process.stdout.write(HELP_TEXT);
+    return 0;
+  }
+  if (!parsed.command) {
+    for (const key of Object.keys(parsed.flags)) {
+      if (!BARE_ALLOWED_FLAGS.has(key)) {
+        throw new Error(`Flag "--${key}" is not supported without a command. Run \`omniwiki --help\`.`);
+      }
+    }
+    const lang = parseLangFlag(flagString(parsed.flags, "lang"));
+    if (process.stdin.isTTY && process.stdout.isTTY) {
+      const cwdFlag = flagString(parsed.flags, "cwd");
+      const root = await findProjectRoot(cwdFlag ?? process.cwd());
+      return runTui(root, {
+        mode: "home",
+        lang,
+        wikiDir: flagString(parsed.flags, "wiki-dir"),
+      });
+    }
     process.stdout.write(HELP_TEXT);
     return 0;
   }
